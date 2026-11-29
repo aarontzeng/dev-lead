@@ -285,7 +285,13 @@ What each kind can produce, and when:
 - **A reset of 1970 is no reading.** agy has written `3p` windows as untouched
   (`remaining_fraction` 1) with the zero time as reset, before first use and
   once after it (cause unknown). The record reports them `unknown`; do not read
-  them as free quota.
+  them as free quota (the pane's one exception is below).
+- **A 5h window alone at 1970.** On 2026-11-29, with no further `3p` call after
+  its 5h window ended at 18:44, `3p-5h` read untouched with the zero time while
+  `3p-weekly` kept its real figures. Taken to mean no 5h window is running (not
+  confirmed by a following call). The pane draws that `3p` case `idle` when the
+  record is fresh and the weekly window is `available`; the record still says
+  `unknown`.
 
 ## Fetching a claude or cursor cache
 

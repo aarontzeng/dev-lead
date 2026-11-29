@@ -399,3 +399,54 @@ test('a window with no percent or a 1970 reset says no reading, never 0% free', 
   expect(await ui.find({ type: 'Text', text: /01\/01 / })).toBeUndefined()
   await ui.unmount()
 })
+
+test('an agy 5h window at zero use with a 1970 reset reads idle only in a fresh 3p pool beside a real weekly', async ($, on) => {
+  const zero = (used: number) => ({ kind: 'five_hour', used_pct: used, resets_at: '1970-01-01T00:00:00Z', limit_state: 'unknown' })
+  const week = (resets: string | null, limit_state: string) => ({ kind: 'weekly', used_pct: 2, resets_at: resets, limit_state })
+  const live = week('2030-01-07T00:00:00Z', 'available')
+  const rec = (pool_id: string, freshness: string, ...windows: object[]) =>
+    ({ source: 'agy', pool_id, family: pool_id, freshness, windows })
+  const w = world(on, () => ok(JSON.stringify({
+    generated_at: '2030-01-01T00:01:00Z',
+    records: [
+      rec('agy:3p', 'fresh', zero(0), live),
+      // each of these stays "no reading"
+      rec('agy:3p', 'stale', zero(0), live),
+      rec('agy:3p', 'fresh', zero(0), week('1970-01-01T00:00:00Z', 'unknown')),
+      rec('agy:3p', 'fresh', zero(0), week('2029-01-01T00:00:00Z', 'unknown')),
+      rec('agy:3p', 'fresh', zero(0), week(null, 'available')),
+      rec('agy:3p', 'fresh', zero(40), live),
+      rec('agy:3p', 'fresh', zero(0), week('2030-01-07T00:00:00Z', 'exhausted')),
+      rec('agy:3p', 'fresh', zero(0), { ...live, kind: 'monthly' }),
+      rec('agy:gemini', 'fresh', zero(0), live),   // drawn first: pool order
+    ],
+  })))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const drawn = (await ui.findAll({ type: 'Text', text: /^5h/ })).map((t: any) => String(t.text).trim())
+  const no = '5h no reading'
+  // in screen order, so a label on the wrong row fails
+  expect(JSON.stringify(drawn)).toBe(JSON.stringify([no, '5h idle', no, no, no, no, no, no, no]))
+  expect(await ui.find({ type: 'Text', text: /░\s+0%/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('only the five hour window can read idle', async ($, on) => {
+  const w = world(on, () => ok(JSON.stringify({
+    generated_at: '2030-01-01T00:01:00Z',
+    records: [{
+      source: 'agy', pool_id: 'agy:3p', family: null, freshness: 'fresh',
+      windows: [
+        { kind: 'weekly', used_pct: 3, resets_at: '2030-01-07T00:00:00Z', limit_state: 'available' },
+        { kind: 'monthly', used_pct: 0, resets_at: '1970-01-01T00:00:00Z', limit_state: 'unknown' },
+      ],
+    }],
+  })))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /no reading/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /idle/ })).toBeUndefined()
+  await ui.unmount()
+})

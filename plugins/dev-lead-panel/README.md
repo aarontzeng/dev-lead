@@ -5,8 +5,12 @@ An optional Claude Code side pane for dev-lead. It shows:
 - **Quota**: each delegate CLI's windows (5h, weekly, monthly) from dev-lead's
   `scripts/quota-snapshot.py`, every 60 seconds, with stale readings dimmed.
   agy has two blocks, one per pool: Gemini and Claude. A window with no figures
-  (no percentage, or a 1970 reset) reads `no reading`; one with a number the
-  snapshot marks `unknown` is dimmed, ends in `?` and is never marked red.
+  (no percentage, or a 1970 reset) reads `no reading`. One exception: in a fresh
+  Claude-pool record, a 5h window at zero use with a 1970 reset beside a weekly
+  window that has a real reset and is `available` reads `idle`,
+  taken to mean no 5h window is running (inferred from one observation). A window
+  with a number the snapshot marks `unknown` is dimmed, ends in `?` and is never
+  marked red.
 - **Agents**: this session and every peer session `ListAgents` reports, every 15
   seconds (● running, ○ idle, ◆ a session on this machine, ☁ cloud).
 - **dev-lead legs**: the review and implement legs running as this user (adapter,

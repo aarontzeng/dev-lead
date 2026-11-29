@@ -53,7 +53,7 @@ const snapshotArgv = (win: boolean): string[] =>
 
 const EMPTY: QuotaView = { rows: [], at: '', error: 'loading…' }
 const view = atom({ plugin: 'dev-lead-panel', key: 'view' } as const, EMPTY, {
-  shape: 'view-2',
+  shape: 'view-3',
 })
 
 const AGENTS_EVERY_MS = 15_000
@@ -128,8 +128,17 @@ const resetLabel = (iso: string): string => {
 
 // A window without a percentage, or whose reset is the zero time (agy writes 1970 for a pool it
 // has no figures for, with the pool shown as untouched), has nothing to draw: 0% would read as free.
-const hasReading = (w: any): boolean =>
-  typeof w.used_pct === 'number' && !(new Date(String(w.resets_at)).getFullYear() < 2000)
+const zeroReset = (w: any): boolean => new Date(String(w.resets_at)).getFullYear() < 2000
+const hasReading = (w: any): boolean => typeof w.used_pct === 'number' && !zeroReset(w)
+
+// agy's 3p pool also wrote its 5h window that way after the window had run out with no further
+// call. Believed only in a fresh record beside a weekly window the snapshot calls available and
+// that has a readable reset: with both zeroed agy may just have no figures.
+const isIdle = (r: any, w: any): boolean =>
+  r.pool_id === 'agy:3p' && r.freshness === 'fresh'
+  && w.kind === 'five_hour' && w.used_pct === 0 && zeroReset(w)
+  && r.windows.some((o: any) => o.kind === 'weekly' && o.limit_state === 'available'
+    && new Date(String(o.resets_at)).getFullYear() >= 2000)
 
 // --refresh only starts a CLI whose cache is older than its TTL, so a 60 s poll
 // wakes agy and cursor at most about every 5 minutes and opencode-go about every
@@ -172,6 +181,7 @@ const refresh = async ($: EngineInterface, tick = false): Promise<boolean> => {
       windows: (r.windows ?? []).map((w: any) => ({
         kind: String(w.kind),
         usedPct: hasReading(w) ? Number(w.used_pct) : null,
+        idle: isIdle(r, w),
         resetsAt: String(w.resets_at),
         // the snapshot could not vouch for the number (an ended or unreadable reset, a bad status)
         unsure: w.limit_state === 'unknown',
@@ -364,7 +374,7 @@ export const register: Register = (on, options) => {
               {hint !== '' && <Text dimColor>{hint.length > 60 ? hint.slice(0, 59) + '…' : hint}</Text>}
               {r.windows.map(w => w.usedPct === null ? (
                 <Text dimColor>
-                  {(LABEL[w.kind] ?? w.kind).padEnd(3)}no reading
+                  {(LABEL[w.kind] ?? w.kind).padEnd(3)}{w.idle ? 'idle' : 'no reading'}
                 </Text>
               ) : (
                 <Text

@@ -1,5 +1,5 @@
-/** usedPct null: the snapshot has no figures for this window */
-export type QuotaWindow = { kind: string; usedPct: number | null; resetsAt: string; unsure: boolean }
+/** usedPct null: nothing to draw. idle: agy's 3p 5h window, taken to be not running */
+export type QuotaWindow = { kind: string; usedPct: number | null; idle: boolean; resetsAt: string; unsure: boolean }
 export type QuotaRow = {
   source: string
   family: string
