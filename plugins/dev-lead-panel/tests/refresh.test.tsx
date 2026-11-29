@@ -304,3 +304,98 @@ test('with no home variable the polls set no cwd', async ($, on) => {
   const seen = await initsSeen($, on, { PATH: '/usr/bin' })
   expect(seen).toEqual(both(['no cwd', '/usr/bin:/opt/homebrew/bin:/usr/local/bin:/bin']))
 })
+
+const agyPools = () => {
+  const window = (kind: string, used: number | null, resets: string | null) => ({ kind, used_pct: used, resets_at: resets })
+  return JSON.stringify({
+    generated_at: '2030-01-01T00:01:00Z',
+    records: [
+      {
+        source: 'agy', pool_id: 'agy:gemini', family: 'Gemini', freshness: 'fresh',
+        windows: [window('five_hour', 11, '2030-01-01T00:00:00Z'), window('weekly', 12, '2030-01-07T00:00:00Z')],
+      },
+      {
+        source: 'agy', pool_id: 'agy:3p', family: null, freshness: 'fresh',
+        windows: [window('five_hour', 33, '2030-01-01T00:00:00Z'), window('weekly', 44, '2030-01-07T00:00:00Z')],
+      },
+    ],
+  })
+}
+
+test('agy shows its two pools as two blocks, Gemini first and then Claude, each with its own windows', async ($, on) => {
+  // the records arrive second pool first: the order on screen is the pane's, not the snapshot's
+  const doc = JSON.parse(agyPools())
+  doc.records.reverse()
+  const w = world(on, () => ok(JSON.stringify(doc)))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const drawn = (await ui.findAll({ type: 'Text', text: /\S/ })).map((t: any) => String(t.text))
+  const at = (pattern: RegExp) => drawn.findIndex((text: string) => pattern.test(text))
+  const order = [/^agy \(Gemini\)/, /^5h .* 11%/, /^wk .* 12%/, /^agy \(Claude\)/, /^5h .* 33%/, /^wk .* 44%/].map(at)
+  expect(order.every((i: number) => i >= 0)).toBe(true)
+  expect(JSON.stringify([...order].sort((x, y) => x - y))).toBe(JSON.stringify(order))
+  await ui.unmount()
+})
+
+test('pool order applies within one source only, and an unlisted pool goes after the listed ones', async ($, on) => {
+  const rec = (source: string, pool_id: string | undefined, used: number) => ({
+    source, pool_id, family: source, freshness: 'fresh',
+    windows: [{ kind: 'weekly', used_pct: used, resets_at: '2030-01-07T00:00:00Z' }],
+  })
+  const w = world(on, () => ok(JSON.stringify({
+    generated_at: '2030-01-01T00:01:00Z',
+    records: [rec('agy', undefined, 51), rec('agy', 'agy:gemini', 52),
+              rec('vendor-a', 'agy:3p', 61), rec('vendor-b', 'agy:gemini', 62)],
+  })))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const drawn = (await ui.findAll({ type: 'Text', text: /\S/ })).map((t: any) => String(t.text))
+  const order = [/^wk .* 52%/, /^wk .* 51%/, /^wk .* 61%/, /^wk .* 62%/].map(p => drawn.findIndex((t: string) => p.test(t)))
+  expect(order.every((i: number) => i >= 0)).toBe(true)
+  expect(JSON.stringify([...order].sort((x, y) => x - y))).toBe(JSON.stringify(order))
+  await ui.unmount()
+})
+
+test('a window the snapshot calls unknown is marked and never red', { options: { quota_alert_pct: 50 } }, async ($, on) => {
+  const doc = JSON.parse(agyPools())
+  doc.records = [doc.records[1]]
+  doc.records[0].windows[0] = { kind: 'five_hour', used_pct: 77, resets_at: '2029-01-01T00:00:00Z', limit_state: 'unknown' }
+  doc.records[0].windows[1] = { kind: 'weekly', used_pct: 88, resets_at: '2030-01-07T00:00:00Z', limit_state: 'available' }
+  const w = world(on, () => ok(JSON.stringify(doc)))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const unsure = await ui.find({ type: 'Text', text: /^5h .* 77%.*\?/ })
+  const sure = await ui.find({ type: 'Text', text: /^wk .* 88%/ })
+  expect(unsure).toBeDefined()
+  expect((unsure as any).props.color).toBeUndefined()
+  expect((unsure as any).props.dimColor).toBe(true)
+  expect((sure as any).props.color).toBe('red')
+  expect(String((sure as any).text)).not.toMatch(/\?/)
+  await ui.unmount()
+})
+
+test('a window with no percent or a 1970 reset says no reading, never 0% free', { options: { quota_alert_pct: 90 } }, async ($, on) => {
+  const w = world(on, () => ok(JSON.stringify({
+    generated_at: '2030-01-01T00:01:00Z',
+    records: [{
+      source: 'agy', pool_id: 'agy:3p', family: null, freshness: 'fresh',
+      windows: [
+        { kind: 'five_hour', used_pct: 0, resets_at: '1970-01-01T00:00:00Z' },
+        { kind: 'weekly', used_pct: null, resets_at: null },
+      ],
+    }],
+  })))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const none = await ui.find({ type: 'Text', text: /^5h\s+no reading/ })
+  expect(none).toBeDefined()
+  expect((none as any).props.color).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /wk\s+no reading/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /░\s+0%/ })).toBeUndefined()   // no empty bar reading 0%
+  expect(await ui.find({ type: 'Text', text: /01\/01 / })).toBeUndefined()
+  await ui.unmount()
+})

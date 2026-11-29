@@ -1,4 +1,5 @@
-export type QuotaWindow = { kind: string; usedPct: number; resetsAt: string }
+/** usedPct null: the snapshot has no figures for this window */
+export type QuotaWindow = { kind: string; usedPct: number | null; resetsAt: string; unsure: boolean }
 export type QuotaRow = {
   source: string
   family: string

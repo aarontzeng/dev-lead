@@ -53,7 +53,7 @@ const snapshotArgv = (win: boolean): string[] =>
 
 const EMPTY: QuotaView = { rows: [], at: '', error: 'loading…' }
 const view = atom({ plugin: 'dev-lead-panel', key: 'view' } as const, EMPTY, {
-  shape: 'view-1',
+  shape: 'view-2',
 })
 
 const AGENTS_EVERY_MS = 15_000
@@ -74,6 +74,15 @@ const legs = atom({ plugin: 'dev-lead-panel', key: 'legs' } as const, NO_LEGS, {
 const FAMILY_OVERRIDE: Record<string, string> = {
   cursor: 'Grok / Composer',
   'opencode-go': 'multi-model',
+}
+// agy keeps two quota pools. Claude models draw on the second one; the snapshot leaves its
+// family empty because it is not verified to be Claude only.
+const FAMILY_BY_POOL: Record<string, string> = { 'agy:3p': 'Claude' }
+// within one source: this order, whatever order the records arrive in
+const POOL_ORDER = ['agy:gemini', 'agy:3p']
+const poolRank = (pool: unknown): number => {
+  const i = POOL_ORDER.indexOf(String(pool))
+  return i === -1 ? POOL_ORDER.length : i
 }
 
 const LABEL: Record<string, string> = {
@@ -117,6 +126,11 @@ const resetLabel = (iso: string): string => {
   return `${p(d.getMonth() + 1)}/${p(d.getDate())} ${hhmm(iso)}`
 }
 
+// A window without a percentage, or whose reset is the zero time (agy writes 1970 for a pool it
+// has no figures for, with the pool shown as untouched), has nothing to draw: 0% would read as free.
+const hasReading = (w: any): boolean =>
+  typeof w.used_pct === 'number' && !(new Date(String(w.resets_at)).getFullYear() < 2000)
+
 // --refresh only starts a CLI whose cache is older than its TTL, so a 60 s poll
 // wakes agy and cursor at most about every 5 minutes and opencode-go about every
 // 15. opencode-go needs opencode 2 with dev-lead's go-usage plugin and
@@ -141,15 +155,14 @@ const refresh = async ($: EngineInterface, tick = false): Promise<boolean> => {
     const run = await $.process.run(snapshotArgv(win), { timeoutMs: 150_000, ...(await childInit($, win)) })
     if (run.exitCode !== 0) throw new Error(run.stderr.slice(0, 120) || `exit ${run.exitCode}`)
     const data = JSON.parse(run.stdout)
-    // Only the Gemini pool of agy; its second (third-party) pool is not a review leg.
-    const kept = (data.records ?? []).filter(
-      (r: any) => r.source !== 'agy' || r.pool_id === 'agy:gemini',
-    )
-    const rows: QuotaRow[] = [...kept]
-      .sort((x: any, y: any) => rank(String(x.source)) - rank(String(y.source)))
+    const rows: QuotaRow[] = [...(data.records ?? [])]
+      .sort((x: any, y: any) => rank(String(x.source)) - rank(String(y.source))
+        || (x.source === y.source ? poolRank(x.pool_id) - poolRank(y.pool_id) : 0))
       .map((r: any) => ({
       source: String(r.source),
-      family: r.family ? String(r.family) : (FAMILY_OVERRIDE[String(r.source)] ?? '?'),
+      family: r.family
+        ? String(r.family)
+        : (FAMILY_BY_POOL[String(r.pool_id)] ?? FAMILY_OVERRIDE[String(r.source)] ?? '?'),
       freshness: String(r.freshness),
       status: String(r.read_status ?? ''),
       problem: Array.isArray(r.problems) && r.problems.length ? String(r.problems[0]) : '',
@@ -158,8 +171,10 @@ const refresh = async ($: EngineInterface, tick = false): Promise<boolean> => {
         && Array.isArray(r.problems) && r.problems.some((p: unknown) => /cache file does not exist/.test(String(p))),
       windows: (r.windows ?? []).map((w: any) => ({
         kind: String(w.kind),
-        usedPct: Number(w.used_pct),
+        usedPct: hasReading(w) ? Number(w.used_pct) : null,
         resetsAt: String(w.resets_at),
+        // the snapshot could not vouch for the number (an ended or unreadable reset, a bad status)
+        unsure: w.limit_state === 'unknown',
       })),
     }))
     if (seq !== quotaSeq) return true
@@ -347,14 +362,18 @@ export const register: Register = (on, options) => {
                 {r.source} <Text dimColor>({r.family}){missing ? ' NO DATA' : stale ? ' STALE' : ''}</Text>
               </Text>
               {hint !== '' && <Text dimColor>{hint.length > 60 ? hint.slice(0, 59) + '…' : hint}</Text>}
-              {r.windows.map(w => (
+              {r.windows.map(w => w.usedPct === null ? (
+                <Text dimColor>
+                  {(LABEL[w.kind] ?? w.kind).padEnd(3)}no reading
+                </Text>
+              ) : (
                 <Text
-                  dimColor={stale}
-                  color={!stale && alertPct > 0 && w.usedPct >= alertPct ? 'red' : undefined}
+                  dimColor={stale || w.unsure}
+                  color={!stale && !w.unsure && alertPct > 0 && w.usedPct >= alertPct ? 'red' : undefined}
                 >
                   {(LABEL[w.kind] ?? w.kind).padEnd(3)}
                   {bar(w.usedPct)} {String(Math.round(w.usedPct)).padStart(3)}%
-                  <Text dimColor> ↻ {resetLabel(w.resetsAt)}</Text>
+                  <Text dimColor> ↻ {resetLabel(w.resetsAt)}{w.unsure ? ' ?' : ''}</Text>
                 </Text>
               ))}
             </Box>

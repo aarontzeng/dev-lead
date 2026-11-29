@@ -278,7 +278,14 @@ What each kind can produce, and when:
   unknown). A missing key is that window `unknown` with a problem; it is never
   read from the other pool. The statusline renderer does fall back across
   pools, which would report one pool's headroom as the other's.
-- **Not verified:** which models the `3p` pool covers.
+- **What the `3p` pool covers:** Claude Sonnet 5.5 draws on it (one
+  call, 2026-11-29, agy 1.5.20: both of its windows went from untouched to
+  slightly used, with real reset times). Not checked: `gpt-oss`, and whether
+  anything else shares it.
+- **A reset of 1970 is no reading.** agy has written `3p` windows as untouched
+  (`remaining_fraction` 1) with the zero time as reset, before first use and
+  once after it (cause unknown). The record reports them `unknown`; do not read
+  them as free quota.
 
 ## Fetching a claude or cursor cache
 
@@ -621,10 +628,11 @@ The next phase reads these records to inform dispatch. What it must hold to:
 
 - **Join by adapter and pool, never by `family`.** A dispatch leg matches a
   record by its adapter and the pool the leg's model draws from. For agy that
-  is `agy:gemini` for Gemini models and `agy:3p` for the third-party pool,
-  but which models `3p` covers is not verified, so a reader treats a leg
-  routed to `agy:3p` as unknown headroom even when its record looks clean. `family` is `null` on pools that serve
-  several families, so it cannot be the key.
+  is `agy:gemini` for Gemini models and `agy:3p` for the third-party pool.
+  Claude Sonnet 5.5 through agy draws on `3p` (measured, see the agy section);
+  for any other model routed there, other Claude models included, a reader
+  treats the headroom as unknown even when the record looks clean. `family` is `null` on pools that serve several families, so it
+  cannot be the key.
 - **Headroom needs all of:** the record is `read_status` `ok` AND `freshness`
   `fresh` AND its `problems` list is empty AND every window it lists is
   `available` (the tightest window decides; one `unknown` or `exhausted`
