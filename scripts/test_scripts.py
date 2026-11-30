@@ -10676,6 +10676,8 @@ def test_leg_cmd():
           "--target", "/tmp/x"], "--mode accept-edits"),
         (["cursor", "implement", "--model", "cursor-grok-4.6-medium"], "--trust"),
         (["claude", "review", "--model", "sonnet", "--effort", "high"], "--strict-mcp-config"),
+        # the checkout under review must not configure the reviewer: its hooks ran on the host
+        (["claude", "review", "--model", "sonnet", "--effort", "high"], "--setting-sources user"),
         (["grok", "review", "--model", "grok-4.6", "--effort", "high",
           "--prompt-file", "/tmp/p"], "--disallowed-tools"),
     ):
@@ -10734,7 +10736,7 @@ def test_leg_cmd():
           "no --allow-bash" in r.stderr, r.stderr)
     r = subprocess.run([str(script), "claude", "review", "--model", "opus", "--effort", "high"],
                        capture_output=True, text=True)
-    check("leg-cmd: claude review keeps its hooks (no --settings)",
+    check("leg-cmd: claude review leaves hooks to --setting-sources (no --settings)",
           r.returncode == 0 and r.stdout.strip() and "--settings" not in r.stdout
           and "disableAllHooks" not in r.stdout, r.stdout + r.stderr)
     r = subprocess.run([str(script), "claude", "implement", "--model", "opus", "--effort", "high",
@@ -16317,6 +16319,26 @@ def test_freeze_refusal_cleans_up(tmp):
     check("freeze: ...and leaves the other registration alone", str(other) in listed, listed)
 
 
+def test_untrusted_cwd(tmp):
+    """The scripts run with cwd inside the checkout under review: nothing there may be imported
+    (a planted json.py ran on the host up to 0.6.139)."""
+    hostile = tmp / "hostile-cwd"
+    hostile.mkdir()
+    marker = tmp / "module-ran"
+    for module in ("glob", "json", "re", "shlex", "subprocess"):
+        (hostile / (module + ".py")).write_text("open(%r, 'a').write(%r)\n" % (str(marker), module + " "))
+    log = tmp / "hostile-log"
+    log.write_text("HOLDS\n")
+    for script, args in (("leg-cmd.sh", ["--help"]),
+                         ("leg-cmd.sh", ["claude", "review", "--model", "opus", "--effort", "high"]),
+                         ("leg-log-check.sh", ["opencode", str(log)])):
+        marker.unlink(missing_ok=True)
+        r = subprocess.run(["bash", str(SCRIPTS / script), *args], cwd=hostile, capture_output=True, text=True)
+        check("untrusted cwd: %s %s imports nothing from it" % (script, args[0]),
+              not marker.exists() and "Traceback" not in r.stderr,
+              (marker.read_text() if marker.exists() else "") + r.stderr[-300:])
+
+
 def test_freeze_opencode_lockdown(tmp):
     """freeze-target.sh --opencode-lockdown (0.6.95): the lead copied the review leg's
     opencode.json into every frozen target by hand, every round (a peer, 2026-10-30)."""
@@ -17193,6 +17215,7 @@ def _shell_helpers():
         test_freeze_refusal_cleans_up(tmp)
         test_freeze_clone(tmp)
         test_freeze_opencode_lockdown(tmp)
+        test_untrusted_cwd(tmp)
         test_agy_review_refuses_worktree_target(tmp)
         print("leg-log-check.sh")
         test_leg_log_check(tmp)

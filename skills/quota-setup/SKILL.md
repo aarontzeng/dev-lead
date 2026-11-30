@@ -14,7 +14,7 @@ person already has, is never replaced.
 
 ```bash
 # newest installed release, by number (no `sort -V`: stock macOS sort lacks it)
-DEV_LEAD=${DEV_LEAD_ROOT:-$(python3 -c 'import glob,os,re;d=glob.glob(os.path.expanduser("~/.claude/plugins/cache/dev-lead/dev-lead/*"));d=[p for p in d if re.fullmatch(r"\d+(\.\d+)*",os.path.basename(p))];print(max(d,key=lambda p:[int(x) for x in os.path.basename(p).split(".")]) if d else "")')}
+DEV_LEAD=${DEV_LEAD_ROOT:-$(python3 -c 'import sys;sys.path.pop(0);import glob,os,re;d=glob.glob(os.path.expanduser("~/.claude/plugins/cache/dev-lead/dev-lead/*"));d=[p for p in d if re.fullmatch(r"\d+(\.\d+)*",os.path.basename(p))];print(max(d,key=lambda p:[int(x) for x in os.path.basename(p).split(".")]) if d else "")')}
 [ -f "$DEV_LEAD/scripts/quota-setup.py" ] || { echo "dev-lead root unresolved — set DEV_LEAD_ROOT to your checkout"; exit 1; }
 python3 "$DEV_LEAD/scripts/quota-setup.py"
 ```

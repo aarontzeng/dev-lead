@@ -44,7 +44,7 @@ fail() { echo "leg-log-check: FAILED ($adapter): $*" >&2; exit 1; }
 [ -f "$log" ] || fail "no log at $log"
 [ -s "$log" ] || fail "the log is empty -- the leg produced nothing"
 
-ADAPTER="$adapter" LOG="$log" EXPECT="$expect" python3 - <<'PY'
+ADAPTER="$adapter" LOG="$log" EXPECT="$expect" python3 -c 'import sys; sys.path.pop(0); exec(sys.stdin.buffer.read())' <<'PY'
 import json, os, re, sys
 
 adapter, log = os.environ["ADAPTER"], os.environ["LOG"]

@@ -21,7 +21,7 @@ own working directory, its own permission mode, or a different model.
 Review / read-only worker:
 
 ```bash
-claude -p --permission-mode plan --model <tier> --effort <level> \
+claude -p --permission-mode plan --setting-sources user --model <tier> --effort <level> \
   --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
   < "$RUN_DIR/prompt.md"
 ```

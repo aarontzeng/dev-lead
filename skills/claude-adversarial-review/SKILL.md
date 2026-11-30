@@ -55,7 +55,7 @@ RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/claude-review.XXXXXX")
 
 cd "$REVIEW_TARGET_DIR" && \
   [ "$(git rev-parse HEAD)" = "$REVIEW_HEAD" ] && \
-  claude -p --permission-mode plan --model <tier> --effort <level> \
+  claude -p --permission-mode plan --setting-sources user --model <tier> --effort <level> \
     --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
     < "$RUN_DIR/prompt.md" > "$RUN_DIR/review.out" 2>&1
 ```
@@ -64,7 +64,15 @@ cd "$REVIEW_TARGET_DIR" && \
   headless-plan-mode note applies — end the prompt with "deliver the review
   as your final text message; do not write a plan file, do not attempt to
   exit plan mode, do not ask for approval."
-- **Trim the MCP stack** (the two flags above) — without them the delegate
+- **`--setting-sources user` is required**: the run starts inside the checkout
+  under review, and without it that checkout's `.claude/settings.json` and
+  `settings.local.json` apply to the reviewer -- their hooks ran on the host
+  under `-p --permission-mode plan` (claude 2.1.332, 2026-12-01; with the flag
+  they did not, nor did an `apiKeyHelper`). The checkout's `CLAUDE.md` is not
+  loaded as instructions either; name it in the prompt if the reviewer should
+  read it. The implement role keeps project settings (hooks off): do not run it
+  in a checkout you do not trust.
+- **Trim the MCP stack** (the two `mcp` flags above) — without them the delegate
   loads every configured tool server before reading a line of code, and the
   startup silence reads as a hang from outside.
 - **Launch under the host's background mechanism** with a generous timeout

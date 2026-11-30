@@ -50,7 +50,7 @@ case "${1:-}" in
   -h|--help)
     # The table is computed from data/launch.json, so it cannot drift from what the
     # launcher really accepts: each option below is refused where the adapter lacks it.
-    DATA="$DATA" python3 - <<'PY'
+    DATA="$DATA" python3 -c 'import sys; sys.path.pop(0); exec(sys.stdin.buffer.read())' <<'PY'
 import json, os
 d = json.load(open(os.environ["DATA"], encoding="utf-8"))   # launch.json is UTF-8; Windows defaults to the code page (cp950)
 print("leg-cmd.sh <adapter> <role> --model <model> [--effort <e>] [options]   (header of this script has the full usage)\n")
@@ -118,7 +118,7 @@ done
 ADAPTER="$ADAPTER" ROLE="$ROLE" MODEL="$MODEL" EFFORT="$EFFORT" TARGET="$TARGET" \
 BASE="$BASE" PROMPT_FILE="$PROMPT_FILE" RUN_DIR_ARG="$RUN_DIR_ARG" HEAD="$HEAD" NO_TRIAGE="$NO_TRIAGE" \
 HEAD_GIVEN="$HEAD_GIVEN" NO_TRIAGE_GIVEN="$NO_TRIAGE_GIVEN" TIMEOUT="$TIMEOUT" TIMEOUT_GIVEN="$TIMEOUT_GIVEN" \
-CHECK="$CHECK" DATA="$DATA" ADD_DIRS="$ADD_DIRS" ALLOW_BASH="$ALLOW_BASH" HERE="$HERE" python3 - <<'PY'
+CHECK="$CHECK" DATA="$DATA" ADD_DIRS="$ADD_DIRS" ALLOW_BASH="$ALLOW_BASH" HERE="$HERE" python3 -c 'import sys; sys.path.pop(0); exec(sys.stdin.buffer.read())' <<'PY'
 import json, os, re, shlex, sys
 
 # One absolute --target for everything below: the gate reads HEAD with
