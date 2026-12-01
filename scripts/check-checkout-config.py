@@ -59,9 +59,11 @@ def unsafe(adapter, directory):
         return None
     if adapter == "codex":
         return populated(directory / ".codex")
-    path = populated(directory / ".opencode")
-    if path:
-        return path
+    # .claude and .agents hold skills opencode offers to a leg alongside its own .opencode
+    for root in (directory / ".opencode", directory / ".claude" / "skills", directory / ".agents" / "skills"):
+        path = populated(root)
+        if path:
+            return path
     path = directory / "opencode.jsonc"
     if os.path.lexists(path):
         return path

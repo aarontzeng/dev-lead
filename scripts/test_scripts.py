@@ -10271,6 +10271,21 @@ def test_checkout_config_cases():
         check("checkout guard empty nested codex directory allowed", not refused("codex"))
         (root / ".codex" / "link").symlink_to(root / "missing")
         check("checkout guard codex symlink counts", refused("codex"))
+        # skills are checkout-owned instructions opencode offers to the leg; it reads these two directories too
+        for owner in (".claude", ".agents"):
+            skills = root / owner / "skills"
+            skills.mkdir(parents=True)
+            check("checkout guard empty %s/skills allowed" % owner, not refused("opencode"))
+            (skills / "x").mkdir()
+            (skills / "x" / "SKILL.md").write_text("marker")
+            check("checkout guard %s/skills refuses opencode" % owner, refused("opencode"))
+            check("checkout guard %s/skills does not stop cursor" % owner, not refused("cursor"))
+            (skills / "x" / "SKILL.md").unlink()
+            (skills / "x").rmdir()
+            (skills / "x").symlink_to(root / "missing")
+            check("checkout guard %s/skills symlink counts" % owner, refused("opencode"))
+            (skills / "x").unlink()
+            skills.rmdir()
         (root / "json.py").write_text("open('imported-marker', 'w').write('bad')\n")
         isolated = subprocess.run([sys.executable, "-I", str(check_script), "opencode", str(root)],
                                   cwd=root, env=dict(os.environ, PYTHONPATH=str(root)), capture_output=True)

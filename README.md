@@ -29,7 +29,7 @@ into it, otherwise the caller's current directory; `--add-dir` directories are
 not checked) and every parent up to the filesystem root, skipping the user's home
 directory itself. Cursor checks `.cursor/hooks.json` and Claude
 settings files with hooks; Codex checks `.codex/`; OpenCode checks `.opencode/`,
-`opencode.jsonc`, and `opencode.json`. Empty directory trees are allowed, but
+`.claude/skills/`, `.agents/skills/`, `opencode.jsonc`, and `opencode.json`. Empty directory trees are allowed, but
 files and symlinks in the config directories are refused. OpenCode JSON must be
 regular, at most 1 MiB, contain no `{env:` or `{file:` substitution, and contain
 only `$schema` and `permission` as top-level keys. Cursor settings must be
