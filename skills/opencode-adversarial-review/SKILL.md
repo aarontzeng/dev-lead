@@ -113,86 +113,52 @@ was frozen at.
 
 ## The read-only boundary is a config file, not a mode
 
-**If the target already has an `opencode.json`, save it first** — writing
-ours over a project's real config and then deleting "ours" at teardown
-destroys the project's file:
+For opencode, use the single freeze command below in place of the generic freeze above. Create the run directory before freezing, so the generated config can name
+its evidence directory. Native Windows paths are not supported by this lock-down. A deny-only scaffold cannot be launched:
 
 ```bash
-RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/opencode-review.XXXXXX")   # created here; every later step reuses it
-[ -f "$REVIEW_TARGET_DIR/opencode.json" ] && \
-  mv "$REVIEW_TARGET_DIR/opencode.json" "$RUN_DIR/opencode.json.orig"
-# ... run ...; at teardown, restore:
-#   mv "$RUN_DIR/opencode.json.orig" "$REVIEW_TARGET_DIR/opencode.json"
+DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
+TMP=${TMPDIR:-/tmp}
+RUN_DIR=$(mktemp -d "${TMP%/}/opencode-review.XXXXXX")
+REVIEW_HEAD=$("$DEV_LEAD/scripts/freeze-target.sh" "$REPO" "$HEAD" "$REVIEW_TARGET_DIR" --opencode-lockdown --evidence-dir "$RUN_DIR/evidence")
 ```
 
-(The frozen worktree above does NOT make this step optional: it is a checkout
-of the same repo, so a project that tracks its own `opencode.json` has one
-there too. The backup is what stops teardown deleting it.)
-
-Then write this as `opencode.json` in the target (wildcard FIRST — last
-match wins; see runtime). `freeze-target.sh … --opencode-lockdown` writes exactly
-this file, read-only, at freeze time (and refuses a commit that tracks its own
-`opencode.json`); declare it to `verify-target.sh` as below:
+The helper writes the read-only config and refuses commits tracking their own
+`opencode.json`, `opencode.jsonc`, or `.opencode`. Declare the scaffold to
+`verify-target.sh` as below. If the commit tracks `opencode.json`, freeze
+without the lock-down option, save the original in `$RUN_DIR/opencode.json.orig`,
+then write the following template and follow the tracked-config bracket below.
+Restore the original after the run. A tracked `opencode.jsonc` or `.opencode`
+must also be removed from the scaffold window and restored before certification.
 
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
   "permission": {
-    "bash": {
-      "*": "deny",
-      "git status*": "allow",
-      "git log*": "allow",
-      "git diff*": "allow",
-      "git show*": "allow",
-      "git rev-parse*": "allow"
-    },
+    "*": "deny",
+    "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow"},
+    "grep": "allow",
+    "glob": "allow",
+    "list": "allow",
+    "skill": "deny",
+    "bash": "deny",
     "edit": "deny",
     "external_directory": "deny"
   }
 }
 ```
 
-`external_directory: deny` is what keeps a wrong path from ending the leg. Left
-at its default (`ask`), a read outside the target is auto-rejected headless
-and the leg stops with no verdict, however good the review was; with an
-explicit deny the model gets an error message back and keeps reviewing. A peer
-session measured it on 4 changes x 5 Google models: 3 of 20 legs died after
-~20 s on a mis-typed path (the frozen path with its last components dropped),
-and the failing case ran 206 s to a verdict once the line was added. `opencode
-debug agent build` in the target lists the merged rule last, and opencode
-re-appends its own tool-output allow after it, so truncated tool output stays
-readable.
-
-Call this what it is: a **machine-enforced guardrail against a fallible
-delegate, not a security boundary against an adversarial one.** File edits
-denied, shell denied except five git reads (`git branch*` is deliberately
-NOT on the list — `git branch -d` writes refs, and
-`rev-parse --abbrev-ref HEAD` answers the read-only question) — stronger
-than a behavioral plan mode, and stronger than opencode's own plan agent
-(whose edit-deny a shared config can override and whose bash is
-unrestricted — measured; see runtime). But command wildcards match command
-*prefixes*, not effects: `git diff --output=<path>` and `git log
---output=<path>` write files while matching the allowed patterns. The
-threat model here is an honest model taking a lazy shortcut — which the
-denials catch — and the post-run bracket below is what catches everything
-else; a hostile-input review needs an OS-level read-only sandbox instead.
-Verify what actually governs before spending a run: `opencode debug agent`
-prints the merged rule array in evaluation order (runtime file) -- in the
-target only behind `check-checkout-config.py opencode`, since a debug command
-runs the checkout's own plugins. Use the
-default agent with this config. A denied call comes back to the model as a
-message, so an over-curious reviewer reports MACHINE-DENIED and keeps
-reviewing instead of dying.
-
-After the checkout configuration guard, the emitted `leg-cmd.sh` command runs
-[`check-opencode-lockdown.py`](../../scripts/check-opencode-lockdown.py) on the target and stops the run when
-`opencode.json` is not exactly the shape below: only `$schema` and `permission`, `edit` denied, `bash` and
-`external_directory` deny-by-default with at most the five read-only git rules (bash) or literal absolute paths
-(external_directory), no `opencode.jsonc` or `.opencode` in the target, no `OPENCODE_CONFIG*` / `OPENCODE_DISABLE*`
-in the environment, and the target is the root of a git checkout with a commit (otherwise opencode ignores the file).
-A managed config under `/etc/opencode` is not read (known limit). Without the file opencode runs as
-the build agent with edit and bash open (a peer session ran three legs that way before this check existed).
-`leg-cmd.sh --help` prints which of `--target`, `--base`, `--prompt-file` and `--add-dir` each adapter takes.
+For the manual tracked-config case, replace `external_directory` with `{"*": "deny", "/absolute/run/directory/evidence/*": "allow"}`,
+using the literal `$RUN_DIR/evidence` path. The launch checker requires exactly
+that one allow rule and refuses broader paths. `review-prompt.py` creates the
+evidence there before the leg starts. OpenCode's read tool uses this rule to
+read the evidence outside the target; the shell is denied entirely. Inspect
+merged sources with `opencode debug config` on 2.1.4 before use (in the target only behind `check-checkout-config.py opencode`,
+since a debug command runs the checkout's own plugins): the checker
+only validates the project file, not user, parent, agent or managed config.
+Do not launch if another source reopens access. The rule is a guardrail, not
+an OS security boundary: grep may expose secrets. The checker refuses symlinks
+outside `.git` that resolve outside the target. Do not put secrets in the target.
 
 The config file itself appears as untracked in the target, and this leg cannot
 move it out — it must sit at the project root to bind. **Declare it** to the
@@ -209,22 +175,16 @@ for f in opencode.json REVIEW-CLAIMS.md; do
   [ -f "$REVIEW_TARGET_DIR/$f" ] || { echo "scaffold missing: $f"; exit 1; }
 done
 
-# Immutable FOR THE DURATION, not merely equal at the endpoints — the third of
-# the four properties in the materializing-evidence reference, which this flow
-# violated by relying on the digest alone. A before/after digest cannot see the
-# edit → read → restore sequence, and this
-# leg's own allow-list documents the write: `git diff --output=<path>`. Measured
-# that a-w blocks it at the source: "fatal: could not open 'REVIEW-CLAIMS.md'
-# for writing: Permission denied".
+# Protect the scaffold for the duration; the digest also checks its contents
+# before and after the run.
 chmod a-w "$REVIEW_TARGET_DIR"/opencode.json "$REVIEW_TARGET_DIR"/REVIEW-CLAIMS.md
 
 SCAFFOLD_SHA=$(sha256sum "$REVIEW_TARGET_DIR"/{opencode.json,REVIEW-CLAIMS.md} | sha256sum)
 ```
 
-`a-w` on the files stops a rewrite through the allow-listed `git … --output=`.
+`a-w` protects the scaffold files from accidental rewrites.
 Unlinking and recreating them would need write on the *directory* rather than
-on the files, and no allow-listed command can do it: `bash` is `deny` except
-five git reads, and none of those five unlinks a file. The two layers are what
+on the files, and `bash` is denied. The two layers are what
 make the digest meaningful — keep both, and `chmod u+w` before restoring.
 
 Then pass those two paths as trailing arguments to the `verify-target.sh`
@@ -233,8 +193,7 @@ REVIEW-CLAIMS.md` — and compare `SCAFFOLD_SHA` after the run.
 
 Declaring a path permits **that entry and no other**, and fails if it has
 vanished — but it permits an entry, **not its content**: `?? opencode.json`
-reads the same after a rewrite, and this leg's allow-list reaches
-`git diff --output=<path>` (see above). So keep the `SCAFFOLD_SHA` comparison
+reads the same after a rewrite, so a content digest is needed. So keep the `SCAFFOLD_SHA` comparison
 in the lead as well; the two answer different questions. Remove the claims file
 and restore any original config after the run.
 
@@ -273,8 +232,8 @@ the frame carries the general discipline -- read the base revision, label
 inherited defects instead of dropping them, a per-claim HOLDS / BROKEN /
 NOT REACHED, one plain verdict line -- and your brief says what this round is
 about. Adopted on measurement: on three frozen targets with known answers,
-three runs per arm, the plain brief found 4 of the known defects and this
-frame 7; the plain brief answered broken claims "HOLDS" ([runtime
+three runs per arm, the plain brief found 4 of the known defects and the
+earlier git-reading frame found 7; this shell-denied frame is unprobed; the plain brief answered broken claims "HOLDS" ([runtime
 file](references/opencode-runtime.md), calibration table).
 
 Before this recipe, complete the frozen-target triage step in dev-lead Phase 2;
@@ -298,9 +257,9 @@ is kept:
 ```bash
 DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 { python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" opencode "$REVIEW_TARGET_DIR" && \
-  python3 "$DEV_LEAD/scripts/check-opencode-lockdown.py" "$REVIEW_TARGET_DIR" && \
+  python3 "$DEV_LEAD/scripts/check-opencode-lockdown.py" "$REVIEW_TARGET_DIR" "$RUN_DIR/evidence" && \
   python3 "$DEV_LEAD/scripts/review-prompt.py" --adapter opencode --base "$BASE" \
-    --target "$REVIEW_TARGET_DIR" < "$RUN_DIR/prompt.md" > "$RUN_DIR/framed-prompt.md" && \
+    --target "$REVIEW_TARGET_DIR" --evidence "$RUN_DIR/evidence" < "$RUN_DIR/prompt.md" > "$RUN_DIR/framed-prompt.md" && \
   ( cd "$REVIEW_TARGET_DIR" && opencode run --print-logs --log-level info \
       -m 'opencode/<free-model>#<effort>' \
       < "$RUN_DIR/framed-prompt.md" ); } > "$RUN_DIR/review.log" 2>&1
@@ -326,8 +285,8 @@ target; the lock-down `opencode.json` must already be in the target.
 - **The prompt goes on STDIN, not in argv.** An argv prompt over ~1–2 KB
   hangs before the session is even created — `message=init` then silence,
   forever, in every model (measured; size sweep in the runtime file).
-- **Put the claims IN a file inside the repo, not outside it.** Anything
-  outside the project trips `permission=external_directory`. Left at `ask`
+- **Put the claims IN a file inside the repo.** Outside the project, only the
+  specified evidence directory is allowed; other paths trip `permission=external_directory`. Left at `ask`
   it is auto-rejected headless and the model treats the refusal as fatal
   (measured: died in seven seconds having read nothing; the same run later
   hallucinated a neighboring absolute path and died identically). The config
@@ -439,7 +398,7 @@ target; the lock-down `opencode.json` must already be in the target.
   ```
 
   The last line is what actually settles it. A 150 KB log whose final
-  screen is `git status` output is empty; one whose final screen is prose
+  screen contains only tool output is empty; one whose final screen is prose
   carrying `file:line` citations is not — and no counter substitutes for
   looking. Reading 200 lines is cheaper than re-running the leg, and much
   cheaper than telling the user a leg produced nothing when it did.
@@ -453,8 +412,7 @@ target; the lock-down `opencode.json` must already be in the target.
   not help** — the free pool is one queue. Wait, or route to a different
   FAMILY.
 - **Hand the delegate a merge-base range, never `origin/main..HEAD`** — this
-  leg is the most exposed of all, because the prompt tells the model which
-  git command to read the diff with and you never see the output. Pin it:
+  leg is the most exposed of all, because the materialized diff must represent the intended range. Pin it:
 
   ```bash
   BASE=$(git merge-base origin/main HEAD)
@@ -566,3 +524,5 @@ The standing headline from measurement: **model tier did not predict finding
 yield** — a free leg found the only HIGH on a diff where two paid legs
 returned nothing usable. Do not drop this leg on the grounds that a stronger
 reviewer is already running.
+
+`DIFF.patch` contains changes to `.env` files even though the read rules deny those files in the target.

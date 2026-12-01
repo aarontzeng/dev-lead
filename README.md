@@ -137,6 +137,8 @@ So the rule is structural, not advisory:
 | 🧪 **Nothing trusted on self-report** | The lead re-runs tests itself, mutation-proofs every new regression test, and verifies every review finding before acting |
 | 🙋 **A person approves the result; the lead lands it** | The verdict and the diff get a human yes — then merging and pushing are the lead's to do, in that run, without a second ask. Configurable (`merge_gate.mode`): `lead` makes a fully green verdict its own approval; anything not green still comes to you. Delegates never push |
 
+OpenCode's project-file check does not verify merged user, parent, agent or managed configuration. Its read restrictions also do not prevent grep from exposing secrets in the target; see the [review skill](skills/opencode-adversarial-review/SKILL.md) before using it.
+
 ## If you already fan out in-process
 
 Claude Code has a first-class in-process multi-agent mode: one script spawns

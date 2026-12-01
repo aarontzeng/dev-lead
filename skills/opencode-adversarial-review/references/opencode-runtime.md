@@ -2,7 +2,7 @@
 
 Family-level operational knowledge for the OpenCode CLI, shared by
 `opencode-adversarial-review` (read-only via a strict permission config) and
-`opencode-implement` (write, no-push machine-enforced). Every item here was
+`opencode-implement` (write, no-push instructed; shell push patterns denied but execute and MCP remain open). Every item here was
 measured live (dates kept as provenance; the pool changes fast — re-verify).
 
 ## Why this family exists in the pool
@@ -303,8 +303,11 @@ see the carve-out above; it needs the key but not spend.)
 ## Headless invocation — the prompt goes on STDIN, never in argv
 
 ```bash
+# review role. An implement run has its own recipe (skills/opencode-implement/SKILL.md):
+# the lock-down check below refuses its write permissions.
 DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 cd "$TARGET" && python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" opencode "$PWD" && \
+python3 -I "$DEV_LEAD/scripts/check-opencode-lockdown.py" "$PWD" "$RUN_DIR/evidence" && \
 opencode run --print-logs --log-level info \
   -m 'opencode/<model>#<effort>' \
   < "$RUN_DIR/prompt.md" > "$RUN_DIR/out.log" 2>&1
@@ -335,9 +338,8 @@ under 10 s even while argv-launched runs beside it are wedged.
 - **opencode 2 (checked 2026-10-25, 2.1.4): the effort is a `#<variant>` suffix on
   the model id (`-m 'opencode-go/glm-5.3-flash#high'`); `--variant` is rejected
   (`Unrecognized flag`) and `--log-level` takes lowercase only (`info`).
-  `debug agent` is now `debug agents`. The lock-down config (`edit`, `bash`
-  allow-list, `external_directory` deny) was probed on 2.1.4 and held: shell
-  and out-of-cwd reads came back `Permission denied`, no file was created.
+  `opencode debug config` lists merged sources on 2.1.4. The former lock-down config (`edit`, `bash`
+  allow-list, `external_directory` deny) blocked shell and out-of-cwd reads on 2.1.4, but left execute, web and other tools open. The new wildcard-first config was measured on 2.1.4; the ordered env rules and explicit skill deny have not been behaviorally tested.
   Everything below that says `--variant` is the v1 spelling.**
 - **`--variant <effort>` (v1) is this family's reasoning-depth knob** — the
   counterpart to codex's `--effort` / `model_reasoning_effort`, grok's
@@ -372,12 +374,13 @@ under 10 s even while argv-launched runs beside it are wedged.
   If it was the cap, run this from the same frozen target (lock-down
   `opencode.json` still in place); the message goes to `opencode run`, after
   the checkout guard has passed:
-  `python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" opencode . && echo
+  `python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" opencode . && python3 -I
+  "$DEV_LEAD/scripts/check-opencode-lockdown.py" . "$RUN_DIR/evidence" && echo
   'Your time is up: read nothing more; write your report now and mark what you
   did not reach NOT REACHED' | opencode run -s <id> -m <same model> >
-  resume.log 2>&1`. It returns what it had read (probed
+  "$RUN_DIR/resume.log" 2>&1`. It returns what it had read (probed
   2026-10-21: two files reported, four NOT REACHED, one step). Capture the
-  resume as `> resume.log 2>&1` and check that file: the report text goes to
+  resume outside the target, as above, and check that file: the report text goes to
   stdout and the `--print-logs` lines to stderr, so a check of the stderr
   capture alone finds no verdict (a peer's resumed legs, 2026-10-21). That report is
   partial: count it as the leg only for the claims it reached. A leg that is
@@ -818,10 +821,8 @@ braces. State destructive-adjacent rules in the task prompt anyway.
   untracked file — expect it in scope checks, never stage it, remove at
   teardown.
 - `opencode stats` reports token usage/cost per provider.
-- `opencode debug config` (from the target dir) prints the resolved config;
-  `opencode debug agent <name>` prints the merged rule array in evaluation
-  order — the fastest way to verify what will govern before spending a run.
-  Both read the target's own configuration, so never run them there without the
-  checkout guard in front: `python3 -I
+- `opencode debug config` (from the target dir) lists merged sources on 2.1.4; inspect them before spending a run.
+  It reads the target's own configuration, so never run it (or `opencode debug
+  agent <name>`) there without the checkout guard in front: `python3 -I
   "$DEV_LEAD/scripts/check-checkout-config.py" opencode . && opencode debug
-  config`, and the same prefix before `opencode debug agent <name>`.
+  config`.

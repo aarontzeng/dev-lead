@@ -8443,7 +8443,7 @@ def test_await_codex_job(tmp):
           'size=$(wc -c < "$log"' in body, "the size read is not `wc -c` any more")
 
 
-LOCKDOWN_JSON = json.dumps({"permission": {"bash": {"*": "deny", "git status*": "allow"},
+LOCKDOWN_JSON = json.dumps({"permission": {"*": "deny", "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow"}, "grep": "allow", "glob": "allow", "list": "allow", "skill": "deny", "bash": {"*": "deny"},
                                             "edit": "deny", "external_directory": "deny"}})
 
 
@@ -8469,6 +8469,57 @@ def test_opencode_lockdown(tmp):
                               env=dict(base_env, **(env or {})))
 
     good = json.loads(LOCKDOWN_JSON)
+    for raw, message in ((json.dumps(good).replace('"skill": "deny"', '"skill": NaN'), "invalid JSON constant"),
+                         (json.dumps(good).replace('"skill": "deny"', '"skill": Infinity'), "invalid JSON constant"),
+                         (json.dumps(good).replace('"skill": "deny"', '"skill": "{env:HOME}"'), "substitution"),
+                         (json.dumps(good).replace('"skill": "deny"', '"skill": "{file:x}"'), "substitution")):
+        result = run(raw)
+        check("lockdown: invalid JSON constant or substitution refused", result.returncode == 1 and message in result.stderr, result.stderr)
+    cfg = json.loads(LOCKDOWN_JSON)
+    cfg["permission"]["external_directory"] = {"*": "deny", "/tmp/a/*": "allow", "/tmp/b/*": "allow"}
+    result = run(cfg)
+    check("lockdown: multiple external allows refused", result.returncode == 1 and "more than one" in result.stderr, result.stderr)
+    target2 = Path(tempfile.mkdtemp(dir=tmp))
+    make_repo(target2)
+    cfg = json.loads(LOCKDOWN_JSON)
+    cfg["permission"]["read"] = "deny"
+    cfg["permission"]["external_directory"] = {"*": "deny", str(tmp / "evidence") + "/*": "allow"}
+    (target2 / "opencode.json").write_text(json.dumps(cfg))
+    result = subprocess.run([sys.executable, str(chk), str(target2), str(tmp / "evidence")], capture_output=True, text=True)
+    check("lockdown: read deny with evidence refused", result.returncode == 1 and "permission.read" in result.stderr, result.stderr)
+    cfg = json.loads(LOCKDOWN_JSON)
+    cfg["permission"]["external_directory"] = {"*": "deny", "/tmp/example/*": "allow"}
+    r = run(cfg)
+    check("lockdown: external allow without evidence refused", r.returncode == 1 and "evidence" in r.stderr, r.stderr)
+    target = Path(tempfile.mkdtemp(dir=tmp))
+    make_repo(target)
+    (target / "opencode.json").write_text(LOCKDOWN_JSON)
+    (target / "escape").symlink_to(tmp)
+    r = subprocess.run([sys.executable, str(chk), str(target)], capture_output=True, text=True)
+    check("lockdown: escaping symlink refused", r.returncode == 1 and "symlink" in r.stderr, r.stderr)
+    cfg = json.loads(LOCKDOWN_JSON)
+    cfg["permission"]["bash"] = {"*": "deny", "git diff*": "allow"}
+    check("lockdown: git shell escape refused", run(cfg).returncode == 1)
+    for key, value in (("*", "allow"), ("*", "ask"), ("grep", "ask"),
+                       ("read", {"*": "allow", "*.env": "allow", "*.env.*": "deny", "*.env.example": "allow"}),
+                       ("read", {"*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow", "extra": "allow"})):
+        cfg = json.loads(LOCKDOWN_JSON)
+        cfg["permission"][key] = value
+        check("lockdown: unsafe %s rule refused" % key, run(cfg).returncode == 1)
+    for label, permission in (
+        ("old shape", {"bash": "deny", "edit": "deny", "external_directory": "deny"}),
+        ("wildcard not first", {"read": "deny", "*": "deny", "bash": "deny", "edit": "deny", "external_directory": "deny"}),
+        ("plain read allow", dict(good["permission"], read="allow")),
+        ("reordered env rules", dict(good["permission"], read={"*": "allow", "*.env.example": "allow", "*.env.*": "deny", "*.env": "deny"})),
+        ("unknown allow", dict(good["permission"], execute="allow")),
+    ):
+        r = run({"permission": permission})
+        check("lockdown: %s refused" % label, r.returncode == 1, r.stderr)
+    for key in ("read", "grep", "glob", "list", "execute"):
+        cfg = json.loads(LOCKDOWN_JSON)
+        cfg["permission"][key] = "deny"
+        r = run(cfg)
+        check("lockdown: %s deny accepted" % key, r.returncode == 0, r.stderr)
     r = run(good)
     check("lockdown: the documented config passes", r.returncode == 0, r.stderr)
     r = run(None)
@@ -8478,6 +8529,8 @@ def test_opencode_lockdown(tmp):
     check("lockdown: a symlinked opencode.json is refused", r.returncode == 1, r.stderr)
     r = run("{nope")
     check("lockdown: unparseable JSON is refused", r.returncode == 1 and "cannot read" in r.stderr, r.stderr)
+    r = run('{"permission":{"*":"deny","*":"allow"}}')
+    check("lockdown: duplicate JSON keys are refused", r.returncode == 1 and "duplicate" in r.stderr, r.stderr)
     r = run([1])
     check("lockdown: a non-object config is refused", r.returncode == 1, r.stderr)
     for key, bad in (("edit", "allow"), ("edit", None), ("external_directory", "ask"), ("external_directory", None),
@@ -8492,8 +8545,8 @@ def test_opencode_lockdown(tmp):
               r.returncode == 1 and ("permission.%s" % key) in r.stderr, r.stderr)
     cfg = json.loads(LOCKDOWN_JSON)
     cfg["permission"]["external_directory"] = {"*": "deny", "/tmp/my dir/ctx/*": "allow"}
-    check("lockdown: a literal absolute path with a space passes", run(cfg).returncode == 0)
-    for key, ok in (("bash", "deny"), ("external_directory", {"*": "deny", "/ctx/dir/*": "allow"})):
+    check("lockdown: external path without evidence is refused", run(cfg).returncode == 1)
+    for key, ok in (("bash", "deny"), ("external_directory", {"*": "deny"})):
         cfg = json.loads(LOCKDOWN_JSON)
         cfg["permission"][key] = ok
         r = run(cfg)
@@ -8550,6 +8603,9 @@ def test_opencode_lockdown(tmp):
         r = run(cfg)
         check("lockdown: %s is refused" % label, r.returncode == 1 and "Traceback" not in r.stderr,
               r.stderr + r.stdout)
+        if label.startswith("external_directory"):
+            check("lockdown: %s is refused as not a literal path" % label,
+                  "allow rules: literal absolute paths" in r.stderr, r.stderr)
     for label, key in (("write", "write"), ("shell", "shell")):
         cfg = json.loads(LOCKDOWN_JSON)
         cfg["permission"][key] = "deny"
@@ -8558,7 +8614,8 @@ def test_opencode_lockdown(tmp):
         r = run(good, extra=(rel,))
         check("lockdown: a %s in the target is refused" % rel, r.returncode == 1 and rel.split("/")[0] in r.stderr, r.stderr)
     for var in ("OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_DISABLE_PROJECT_CONFIG",
-                "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_CONFIG_DIR", "OPENCODE_DISABLE_AUTOUPDATE"):
+                "OPENCODE_CONFIG_PROJECT_DISABLE", "OPENCODE_CONFIG_DIR", "OPENCODE_DISABLE_AUTOUPDATE",
+                "OPENCODE_PERMISSION"):
         r = run(good, env={var: "/elsewhere/opencode.json"})
         check("lockdown: %s in the environment is refused" % var, r.returncode == 1 and var in r.stderr, r.stderr)
     r = run(good, repo=False)
@@ -8602,7 +8659,11 @@ def test_opencode_lockdown(tmp):
         out = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True, env=env)
         check("lockdown: without the config the paid run never starts",
               "LEG-RAN" not in out.stdout and "build agent" in out.stderr, out.stdout + out.stderr)
-        (tgt / "opencode.json").write_text(LOCKDOWN_JSON)
+        bad = dict(good["permission"], external_directory={"*": "deny", str(rdir) + "/*": "allow"})
+        (tgt / "opencode.json").write_text(json.dumps({"permission": bad}))
+        denied = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True, env=env)
+        check("lockdown: broader external directory stops launch", "LEG-RAN" not in denied.stdout and "external_directory" in denied.stderr, denied.stderr)
+        (tgt / "opencode.json").write_text(json.dumps({"permission": dict(good["permission"], external_directory={"*": "deny", str(rdir / "evidence") + "/*": "allow"})}))
         (rdir / "rebutted.md").write_text("F7 settled: the cd runs in a subshell.\n")
         out = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True, env=env)
         check("lockdown: with the config the leg runs", "LEG-RAN" in out.stdout, out.stdout + out.stderr)
@@ -8615,7 +8676,10 @@ def test_opencode_lockdown(tmp):
         check("lockdown: an edit-allowed config stops the run again", "LEG-RAN" not in out.stdout, out.stdout)
         sp = Path(td) / "with space" / "frozen"
         sp_shas = make_repo(sp, commits=2)
-        (sp / "opencode.json").write_text(LOCKDOWN_JSON)
+        (sp / "opencode.json").write_text(json.dumps({"permission": dict(good["permission"], external_directory={"*": "deny", str(rdir / "evidence") + "/*": "allow"})}))
+        for root, dirs, files in os.walk(rdir / "evidence"):
+            os.chmod(root, 0o755)
+        shutil.rmtree(rdir / "evidence", ignore_errors=True)
         e = subprocess.run([str(script), "opencode", "review", "--model", "opencode/x", "--effort", "high",
                             "--base", sp_shas[0], "--target", str(sp), "--run-dir", str(rdir),
                             "--no-triage", "test fixture", "--head", "HEAD"], capture_output=True, text=True, env=env).stdout
@@ -10152,7 +10216,9 @@ def test_checkout_config_guard():
                     if adapter in ("codex", "opencode"):
                         args += ["--base", shas[0], "--target", str(repo if adapter == "opencode" else sub)]
                 if adapter == "opencode" and role == "review":
-                    (repo / "opencode.json").write_text(LOCKDOWN_JSON)
+                    lockdown = json.loads(LOCKDOWN_JSON)
+                    lockdown["permission"]["external_directory"] = {"*": "deny", str(run_dir / "evidence") + "/*": "allow"}
+                    (repo / "opencode.json").write_text(json.dumps(lockdown))
                 rendered = subprocess.run(args, cwd=sub, env=env, capture_output=True, text=True)
                 def execute(command):
                     return subprocess.run(["bash", "-c", command], cwd=root if adapter == "codex" and role == "review" else sub, env=env, capture_output=True, text=True)
@@ -10322,6 +10388,10 @@ def test_documented_launch_guards():
             if launch.search(block):
                 check("documented launch guarded %s:%d" % (path.relative_to(SCRIPTS.parent), content[:match.start()].count("\n") + 1),
                       "python3 -I" in block and "check-checkout-config.py" in block and "DEV_LEAD=${DEV_LEAD_ROOT:-" in block)
+                if "opencode-adversarial-review" in str(path) and re.search(r"\bopencode\s+run\b", block):
+                    check("documented review launch checks the lock-down %s:%d"
+                          % (path.relative_to(SCRIPTS.parent), content[:match.start()].count("\n") + 1),
+                          "check-opencode-lockdown.py" in block)
 
 
 def test_leg_cmd():
@@ -10548,17 +10618,19 @@ def test_leg_cmd():
           compat.returncode == 0 and compat.stdout == direct.stdout and direct.stdout, compat.stderr)
     built = {}
     for adapter in ("codex", "opencode", "cursor"):
-        got = subprocess.run([sys.executable, str(gen), "--adapter", adapter, "--base", "HEAD",
-                              "--target", str(SCRIPTS.parent)], input="the lens", capture_output=True, text=True)
+        args = [sys.executable, str(gen), "--adapter", adapter, "--base", "HEAD", "--target", str(SCRIPTS.parent)]
+        if adapter == "opencode":
+            args += ["--evidence", str(Path(tempfile.mkdtemp()) / "evidence")]
+        got = subprocess.run(args, input="the lens", capture_output=True, text=True)
         built[adapter] = got.stdout
         check("review-prompt: the shipped %s frame builds" % adapter,
               got.returncode == 0 and "the lens" in got.stdout and "{{" not in got.stdout
               and got.stdout.rstrip().endswith("no backticks.") and not got.stdout.startswith("<!--"),
               got.stderr + got.stdout[-200:])
-    # Each adapter reads ITS frame: opencode's names its five git reads; cursor's
+    # Each adapter reads ITS frame: opencode's names its materialized evidence; cursor's
     # is the codex text on purpose (its header says so) -- pinned both ways.
     check("review-prompt: the opencode frame is opencode's, not codex's",
-          "Your only shell commands are `git status`" in built["opencode"]
+          "You cannot run commands" in built["opencode"] and "DIFF.patch" in built["opencode"]
           and built["opencode"] != built["codex"])
     check("review-prompt: the cursor frame is the codex frame's text, as its header says",
           built["cursor"] == built["codex"])
@@ -10625,11 +10697,62 @@ def test_leg_cmd():
         modes = [os.stat(os.path.join(r, n)).st_mode for r, ds, fs in os.walk(ev) for n in ds + fs] + [ev.stat().st_mode]
         check("review-prompt: the evidence is read-only for the whole run",
               modes and all(not (m & 0o222) for m in modes), [oct(m) for m in modes])
-        again = subprocess.run([sys.executable, str(gen), "--adapter", "agy", "--base", base, "--target", str(repo),
-                                "--evidence", str(ev)], input="lens", capture_output=True, text=True)
-        check("review-prompt: evidence that already has content is refused, and left as it was",
-              again.returncode != 0 and "fresh run directory" in again.stderr
-              and (ev / "DIFF.patch").is_file(), again.stderr)
+        def rebuild_now():
+            return subprocess.run([sys.executable, str(gen), "--adapter", "agy", "--base", base, "--target", str(repo),
+                                   "--evidence", str(ev)], input="lens", capture_output=True, text=True)
+        again = rebuild_now()
+        check("review-prompt: owned evidence can be reused",
+              again.returncode == 0 and (ev / "DIFF.patch").is_file(), again.stderr)
+        os.chmod(ev / "DIFF.patch", 0o644)
+        writable = rebuild_now()
+        check("review-prompt: writable evidence is refused and left as it was",
+              writable.returncode != 0 and "is writable" in writable.stderr and no_launch(writable.stdout)
+              and (ev / "DIFF.patch").stat().st_mode & 0o200, writable.stderr)
+        os.chmod(ev / "DIFF.patch", 0o444)
+        outside = run_dir / "linked-patch"
+        os.link(ev / "DIFF.patch", outside)
+        linked_patch = rebuild_now()
+        check("review-prompt: evidence holding a hard-linked file is refused",
+              linked_patch.returncode != 0 and "hard-linked" in linked_patch.stderr, linked_patch.stderr)
+        outside.unlink()
+        os.chmod(ev, 0o755)
+        (ev / "stray.txt").write_text("not the builder's")
+        differs = subprocess.run([sys.executable, str(gen), "--adapter", "agy", "--base", base, "--target", str(repo),
+                                  "--evidence", str(ev)], input="lens", capture_output=True, text=True)
+        check("review-prompt: evidence that differs is refused, and left as it was",
+              differs.returncode != 0 and "fresh run directory" in differs.stderr and no_launch(differs.stdout)
+              and (ev / "stray.txt").read_text() == "not the builder's", differs.stderr)
+        (ev / "stray.txt").unlink()
+
+        def rebuild(path):
+            return subprocess.run([sys.executable, str(gen), "--adapter", "agy", "--base", base, "--target", str(repo),
+                                   "--evidence", str(path)], input="lens", capture_output=True, text=True)
+        patch = ev / "DIFF.patch"
+        original = patch.read_bytes()
+        os.chmod(patch, 0o644)
+        patch.write_bytes(original + b"edited")
+        edited = rebuild(ev)
+        check("review-prompt: evidence with the same names and other content is refused",
+              edited.returncode != 0 and "fresh run directory" in edited.stderr
+              and patch.read_bytes() == original + b"edited", edited.stderr)
+        patch.write_bytes(original)
+        (ev / "link").symlink_to(patch)
+        linked = rebuild(ev)
+        check("review-prompt: evidence holding a symlink is refused",
+              linked.returncode != 0 and "symlink or special file" in linked.stderr, linked.stderr)
+        (ev / "link").unlink()
+        full = repo / "full-ev"
+        full.mkdir()
+        (full / "x").write_text("x")
+        in_target = rebuild(full)
+        check("review-prompt: a non-empty evidence directory inside the frozen target is refused",
+              in_target.returncode != 0 and "inside the frozen target" in in_target.stderr, in_target.stderr)
+        (full / "x").unlink()
+        full.rmdir()
+        # the target itself: its parent is outside, so only the check before the rebuild can say why
+        itself = rebuild(repo)
+        check("review-prompt: the frozen target itself as evidence directory is refused as inside it",
+              itself.returncode != 0 and "inside the frozen target" in itself.stderr, itself.stderr)
         inside = subprocess.run([sys.executable, str(gen), "--adapter", "agy", "--base", base,
                                  "--target", str(repo), "--evidence", str(repo / "ev")],
                                 input="lens", capture_output=True, text=True)
@@ -10819,6 +10942,9 @@ def test_leg_cmd():
         rdir = Path(td) / "run"
         rdir.mkdir()
         (rdir / "prompt.md").write_text("THE LENS\n")
+        cfg = json.loads(LOCKDOWN_JSON)
+        cfg["permission"]["external_directory"] = {"*": "deny", str(rdir / "evidence") + "/*": "allow"}
+        (tgt / "opencode.json").write_text(json.dumps(cfg))
         fake = Path(td) / "bin"
         fake.mkdir()
         (fake / "opencode").write_text('#!/bin/sh\necho "CWD=$(pwd)"\ngrep -c "THE LENS" && true\n')
@@ -11213,7 +11339,7 @@ def test_leg_cmd():
                         "--effort", "high", *OC, "--add-dir", "/ctx"], capture_output=True, text=True)
     check("leg-cmd: opencode refuses --add-dir instead of dropping it", r.returncode != 0, r.stdout)
     check("leg-cmd: ...and says to put the context inside the target",
-          "INTO" in r.stderr and "leg-log-check" in r.stderr, r.stderr)
+          "evidence" in r.stderr and "leg-log-check" in r.stderr, r.stderr)
     r = subprocess.run([str(script), "cursor", "review", "--model", "x", "--add-dir", ""],
                        capture_output=True, text=True)
     check("leg-cmd: an empty --add-dir is refused", r.returncode != 0, r.stdout)
@@ -16556,6 +16682,14 @@ def test_freeze_opencode_lockdown(tmp):
     repo = tmp / "lock-src"
     make_repo(repo, commits=2)
     sha = git(repo, "rev-parse", "HEAD").stdout.strip()
+    marker_cwd = tmp / "freeze-hostile-cwd"
+    marker_cwd.mkdir()
+    marker = tmp / "freeze-module-ran"
+    for module in ("json", "re", "subprocess", "os"):
+        (marker_cwd / (module + ".py")).write_text("open(%r, 'a').write(%r)\n" % (str(marker), module))
+    hostile_dest = tmp / "hostile-freeze"
+    hostile = subprocess.run([str(freeze), str(repo), "HEAD", str(hostile_dest), "--clone", "--opencode-lockdown", "--evidence-dir", str(tmp / "hostile-evidence") + "/"], cwd=marker_cwd, capture_output=True, text=True)
+    check("inline Python: hostile cwd modules never run", hostile.returncode == 0 and not marker.exists(), hostile.stderr + (marker.read_text() if marker.exists() else ""))
     for opts in (["--clone", "--opencode-lockdown"], ["--opencode-lockdown"]):
         dest = tmp / ("lock-frozen-%d" % len(opts))
         r = run(freeze, repo, "HEAD", dest, *opts)
@@ -16564,6 +16698,9 @@ def test_freeze_opencode_lockdown(tmp):
               r.returncode == 0 and r.stdout.strip() == sha, r.stdout + r.stderr)
         check("freeze %s: the lock-down passes check-opencode-lockdown.py" % " ".join(opts),
               subprocess.run([sys.executable, str(chk), str(dest)], capture_output=True).returncode == 0)
+        skill = (SCRIPTS.parent / "skills/opencode-adversarial-review/SKILL.md").read_text()
+        documented = skill.split("```json", 1)[1].split("```", 1)[0]
+        check("freeze: documented JSON equals generated config", json.loads(documented) == json.loads(cfg.read_text()))
         check("freeze %s: opencode.json is read-only" % " ".join(opts),
               cfg.is_file() and not cfg.stat().st_mode & 0o222, oct(cfg.stat().st_mode) if cfg.exists() else "absent")
         v = run(verify, dest, sha, "opencode.json")
@@ -16571,6 +16708,44 @@ def test_freeze_opencode_lockdown(tmp):
               v.returncode == 0, v.stdout + v.stderr)
         v = run(verify, dest, sha)
         check("freeze %s: ...and refuses it undeclared" % " ".join(opts), v.returncode != 0, v.stdout + v.stderr)
+    rdir = tmp / "launch run"
+    rdir.mkdir()
+    (rdir / "prompt.md").write_text("THE LENS\n")
+    dest = tmp / "lock-launch"
+    r = run(freeze, repo, "HEAD", dest, "--clone", "--opencode-lockdown", "--evidence-dir", rdir / "evidence")
+    check("freeze: evidence option succeeds", r.returncode == 0, r.stderr)
+    if r.returncode == 0:
+        fake = tmp / "fake-bin"
+        fake.mkdir()
+        (fake / "opencode").write_text("#!/bin/sh\ncat\necho LEG-RAN\n")
+        (fake / "opencode").chmod(0o755)
+        env = dict(os.environ, PATH=str(fake) + os.pathsep + os.environ["PATH"], DEV_LEAD_TRIAGE=str(tmp / "triage.json"))
+        emitted = run(SCRIPTS / "leg-cmd.sh", "opencode", "review", "--model", "opencode/x", "--effort", "high", "--base", git(repo, "rev-parse", "HEAD^").stdout.strip(), "--head", sha, "--target", dest, "--run-dir", rdir, "--no-triage", "fixture", env=env)
+        out = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted.stdout, capture_output=True, text=True, env=env)
+        check("freeze: generated config launches fake opencode with materialized evidence", emitted.returncode == 0 and out.returncode == 0 and "LEG-RAN" in out.stdout and (rdir / "evidence" / "DIFF.patch").is_file(), emitted.stderr + out.stderr)
+        out2 = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted.stdout, capture_output=True, text=True, env=env)
+        check("freeze: emitted command runs twice", out2.returncode == 0 and "LEG-RAN" in out2.stdout, out2.stderr)
+        v = run(verify, dest, sha, "opencode.json")
+        check("freeze: launch scaffold remains declared", v.returncode == 0, v.stderr)
+    doubled = tmp / "lock-doubled"
+    r = run(freeze, repo, "HEAD", doubled, "--opencode-lockdown", "--evidence-dir", "/" + str(tmp) + "//run//evidence/")
+    rules = json.loads((doubled / "opencode.json").read_text())["permission"]["external_directory"] if r.returncode == 0 else {}
+    check("freeze: repeated slashes in the evidence path are collapsed (macOS TMPDIR ends in one)",
+          r.returncode == 0 and list(rules) == ["*", str(tmp) + "/run/evidence/*"], r.stderr + str(rules))
+    hooks = tmp / "lock-hooks"
+    hooks.mkdir()
+    ran = tmp / "post-checkout-ran"
+    (hooks / "post-checkout").write_text("#!/bin/sh\ntouch '%s'\n" % ran)
+    (hooks / "post-checkout").chmod(0o755)
+    hooked = tmp / "lock-hooked-src"
+    make_repo(hooked, commits=1)
+    git(hooked, "config", "core.hooksPath", str(hooks))
+    r = run(freeze, hooked, "HEAD", tmp / "lock-hooked")
+    check("freeze: a worktree freeze runs no checkout hook", r.returncode == 0 and not ran.exists(), r.stderr)
+    for bad in ("", "relative/evidence", "/x", "/tmp/bad*/evidence", "/tmp/a/../evidence"):
+        d = tmp / ("bad-evidence-%d" % len(bad))
+        result = run(freeze, repo, "HEAD", d, "--opencode-lockdown", "--evidence-dir", bad)
+        check("freeze: rejects unsafe evidence path " + bad, result.returncode != 0 and not d.exists(), result.stderr)
     tracked = tmp / "lock-tracked"
     make_repo(tracked, commits=1)
     (tracked / "opencode.json").write_text("{}\n")
@@ -16866,26 +17041,52 @@ def test_leg_log_check(tmp):
         with tempfile.TemporaryDirectory() as td:
             target = Path(td) / "target"
             fake = Path(td) / "bin"
-            target.mkdir()
+            make_repo(target, commits=1)
             fake.mkdir()
-            (fake / "opencode").write_text('#!/bin/sh\ncat > got.stdin\necho "$@" > got.args\n')
+            odd = Path(td) / "sp ace's dir"
+            odd.mkdir()
+            for helper in ("leg-log-check.sh", "lib.sh", "check-checkout-config.py", "check-opencode-lockdown.py"):
+                if (SCRIPTS / helper).exists():
+                    shutil.copy(SCRIPTS / helper, odd / helper)
+            rundir = Path(td) / "run dir"
+            rundir.mkdir()
+            (rundir / "review.log").write_text(logs["timeout mid tool loop"].read_text())
+            printed = re.search(r"`(python3 -I [^`]*2>&1)`",
+                                run(odd / "leg-log-check.sh", "opencode", rundir / "review.log").stderr) or printed
+            (fake / "opencode").write_text('#!/bin/sh\ncat > got.stdin\necho "$@" > got.args\necho OUT-MARK\necho ERR-MARK >&2\n')
             (fake / "opencode").chmod(0o755)
-            env = dict(os.environ, HOME=td, PATH=str(fake) + os.pathsep + os.environ["PATH"])
+            # HOME is not td: the checkout guard skips the home directory itself, and td carries the fixture
+            env = dict(os.environ, HOME=str(Path(td) / "home"), PATH=str(fake) + os.pathsep + os.environ["PATH"])
             command = printed.group(1).replace("<the same model>", "opencode/x")
+            lockdown = json.loads(LOCKDOWN_JSON)
+            lockdown["permission"]["external_directory"] = {"*": "deny", str(rundir / "evidence") + "/*": "allow"}
 
             def resume():
                 return subprocess.run(["bash", "-c", command], cwd=target, env=env, capture_output=True, text=True)
+            unlocked = resume()
+            check("leg-log-check: the printed resume command starts nothing without the lock-down config",
+                  unlocked.returncode != 0 and not (target / "got.args").exists(), unlocked.stderr)
+            (target / "opencode.json").write_text('{"permission": {}}')
+            loose = resume()
+            check("leg-log-check: ...nor with a config that leaves tools open",
+                  loose.returncode != 0 and not (target / "got.args").exists(), loose.stderr)
+            (target / "opencode.json").write_text(json.dumps(lockdown))
             clean = resume()
             got = target / "got.stdin"
             check("leg-log-check: the printed resume command hands the message to opencode on stdin",
                   clean.returncode == 0 and got.exists() and got.read_text().startswith("Your time is up")
                   and "NOT REACHED" in got.read_text()
                   and "run -s ses_ab12CD" in (target / "got.args").read_text(), clean.stderr)
+            resumed = rundir / "resume.log"
+            check("leg-log-check: ...writing both streams beside the checked log, never inside the target",
+                  resumed.is_file() and "OUT-MARK" in resumed.read_text() and "ERR-MARK" in resumed.read_text()
+                  and not os.path.lexists(target / "resume.log") and str(odd.name.split("'")[0]) in command,
+                  clean.stderr + command)
             for name in ("got.stdin", "got.args"):
                 if (target / name).exists():
                     (target / name).unlink()
-            (target / ".opencode").mkdir()
-            (target / ".opencode" / "x.js").write_text("marker")
+            (Path(td) / ".opencode").mkdir()   # above the target: the lock-down check does not look there
+            (Path(td) / ".opencode" / "x.js").write_text("marker")
             blocked = resume()
             check("leg-log-check: ...and starts nothing in a checkout that carries opencode configuration",
                   blocked.returncode != 0 and not (target / "got.args").exists(), blocked.stderr)

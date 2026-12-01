@@ -1,12 +1,11 @@
 <!--
-Prompt frame for an opencode review leg. The suite's review-prompt.py substitutes
-{{BASE}}, {{HEAD}} and {{LENS}}; the leg runs inside the frozen target under
-the git-read-only permission config (see SKILL.md). The opencode wording of
-the codex frame: its shell is the five allow-listed git reads, so the frame
-names exactly those. Equivalence test 2026-09-24 (three known-answer targets,
-three runs per arm, muse-spark-1.3): the skill's plain brief 4, this frame 7
-of the known defects -- the plain brief answered the per-claim lens "HOLDS"
-on claims that were broken (opencode-runtime.md).
+Prompt frame for an opencode review leg (shell denied). The suite's review-prompt.py substitutes {{BASE}}, {{HEAD}}, {{LENS}}
+and {{EVIDENCE}}, and materializes the evidence directory -- DIFF.patch,
+base/<path>, BLOBS.txt, COMMITS.txt -- read-only, outside the frozen target;
+opencode reads it through the external_directory permission. The shell-denied
+frame has not been probed. On 2026-09-24, the earlier git-reading frame
+found 7 known defects versus 4 for the plain brief, across three known-answer
+targets and three runs per arm with muse-spark-1.3 (opencode-runtime.md).
 -->
 You are reviewing a change that someone wants to merge. Your job is to find
 the strongest reasons it should NOT merge yet. You are not here to confirm
@@ -14,14 +13,14 @@ that it works, to summarize it, or to credit good intentions.
 
 ## Target
 
-- Range: `{{BASE}}..{{HEAD}}` in the current repository. List it with
-  `git diff --stat {{BASE}} {{HEAD}}` and read it with
-  `git diff {{BASE}} {{HEAD}}`.
-- Your only shell commands are `git status`, `git log`, `git diff`,
-  `git show` and `git rev-parse`; everything else is denied. Read files with
-  your file-reading tool, which shows line numbers. Stay inside the current
-  directory: never read or write outside it. Do not edit, create or delete
-  files, and do not call MCP or other external tools.
+- You cannot run commands; use only your file-listing, search and read
+  tools. The change `{{BASE}}..{{HEAD}}` is materialized for you in
+  `{{EVIDENCE}}`: `DIFF.patch` (the full diff), `base/<path>` (changed files that are blobs at `{{BASE}}`), `BLOBS.txt` (base and head blob ids per
+  changed file) and `COMMITS.txt` (commit IDs and subjects). The new version of each surviving file is in the workspace. Added files and base-side submodules have no base file; deleted files have no new file. A missing evidence file is not a reason to look elsewhere.
+- You are read-only: do not edit, create or delete anything, and do not call
+  MCP or other external tools.
+- Budget: finish within 15 minutes and report at most 8 findings, the most
+  severe first. Read what the lens and the diff need, not the whole tree.
 
 ## Lens for this round
 
@@ -29,14 +28,20 @@ that it works, to summarize it, or to credit good intentions.
 
 ## How to review
 
-1. Cite exact lines: read the new version with your file-reading tool (it
-   numbers lines) and the old one with `git show {{BASE}}:<path>`.
-2. For every file the range touches, read the version at `{{BASE}}` as well
-   as the new one. Many defects are only visible as a difference: something
+1. Quote only text you have opened in THIS run, copied from your read
+   tool's output, with the line numbers that output shows -- never from
+   memory, never reconstructed or paraphrased inside quotation marks. A file
+   you did not open is NOT REACHED, not quoted. The lead greps every quote;
+   one that is not in the file at the lines you gave voids the finding.
+   Before saying something is missing, search for it in the workspace and in
+   `{{EVIDENCE}}/base/`, and name the search. Before saying which commit
+   introduced something, check `{{EVIDENCE}}/COMMITS.txt` and `DIFF.patch`.
+2. For every changed file with a base blob, read `{{EVIDENCE}}/base/<path>` as well
+   as the new version in the workspace. Many defects are only visible as a difference: something
    the old code did that the new code silently stopped doing, or a state the
    old code never wrote.
 3. For each defect, check whether it already exists at `{{BASE}}`
-   (`git show`, `git blame`) and say which. Report inherited defects too,
+   (compare `{{EVIDENCE}}/base/<path>`) and say which. Report inherited defects too,
    labelled inherited: they matter when they break something the lens or
    the change claims, or when the change now relies on them. Only an
    inherited defect that touches neither is a `nit`.
@@ -47,9 +52,8 @@ that it works, to summarize it, or to credit good intentions.
    code it guards were broken. A test that passes either way is a finding.
 6. Compare what the docs, README, comments and commit message promise with
    what the code does. A promise the code does not keep is a finding.
-7. A diff cannot show a binary file's content. Compare blob ids
-   (`git rev-parse {{BASE}}:<path>` against `{{HEAD}}:<path>`) before saying a
-   binary did or did not change.
+7. A diff cannot show a binary file's content. Compare the blob ids in
+   `{{EVIDENCE}}/BLOBS.txt` before saying a binary did or did not change.
 8. Default to doubt. Something that only works on the happy path is a
    weakness. "Will be fixed later" does not count.
 
@@ -73,6 +77,7 @@ that it works, to summarize it, or to credit good intentions.
 
 ## What counts as a finding
 
+- Any text it quotes is in that file at those lines, verbatim.
 - It names a location as `path:line` in `{{HEAD}}`, or in `{{BASE}}` when
   the defect is something the change removed. A missing piece of handling
   is cited at the `path:line` where that handling belongs.

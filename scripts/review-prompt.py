@@ -16,8 +16,8 @@ A framing that carries `{{EVIDENCE}}` is for a leg that cannot run commands
 that this script creates and fills with what the leg would otherwise have read
 through git -- DIFF.patch, base/<path> for every changed path that exists at
 the base, BLOBS.txt (mode and blob id on both sides) and COMMITS.txt -- then
-makes read-only. The directory must not exist yet, or be empty: evidence left
-from another run is exactly the stale input this refuses to hand over. A
+makes read-only. An existing pack is reused only when it matches freshly
+generated evidence exactly; other contents are left untouched and refused. A
 submodule (gitlink) has no file content to copy: BLOBS.txt carries its commit
 id on each side, and base/ has no entry for it.
 
@@ -37,6 +37,7 @@ import os
 import re
 import select
 import stat
+import tempfile
 import sys
 from pathlib import Path
 
@@ -123,8 +124,42 @@ def materialize(target, base, head, dest, made=None):
     beside it.
     """
     made = [] if made is None else made
-    check_dest(target, dest)
     dest = Path(dest)
+    # On retry, compare against a freshly generated pack. Never alter existing
+    # contents, even when they have unexpected files or links.
+    if dest.is_dir() and not dest.is_symlink() and any(dest.iterdir()):
+        if os.path.commonpath((os.path.realpath(target), os.path.realpath(dest))) == os.path.realpath(target):
+            raise ValueError("--evidence is inside the frozen target")
+        with tempfile.TemporaryDirectory(prefix="evidence-check-", dir=dest.parent) as temp:
+            fresh = Path(temp) / "pack"
+            materialize(target, base, head, fresh)
+            def snapshot(root):
+                result = {}
+                for parent, dirs, files in os.walk(root, followlinks=False):
+                    for name in dirs + files:
+                        entry = Path(parent) / name
+                        if entry.is_symlink() or not (entry.is_dir() or entry.is_file()):
+                            raise ValueError("--evidence contains a symlink or special file")
+                        result[str(entry.relative_to(root))] = None if entry.is_dir() else entry.read_bytes()
+                return result
+            try:
+                if snapshot(dest) != snapshot(fresh):
+                    raise ValueError("--evidence differs from the current evidence; use a fresh run directory")
+            finally:
+                for parent, dirs, files in os.walk(fresh):
+                    os.chmod(parent, 0o700)
+            # Refuse, never repair: a chmod here would reach whatever a hard link or a
+            # swapped entry points at.
+            for entry in [dest] + [Path(r) / n for r, ds, fs in os.walk(dest) for n in ds + fs]:
+                info = os.lstat(entry)
+                regular = stat.S_ISREG(info.st_mode)
+                if regular and info.st_nlink > 1:
+                    raise ValueError("--evidence holds a hard-linked file; use a fresh run directory")
+                # Windows cannot mark a directory read-only
+                if info.st_mode & 0o222 and (regular or os.name != "nt"):
+                    raise ValueError("--evidence is writable; use a fresh run directory")
+            return
+    check_dest(target, dest)
 
     def mkdirs(d):
         missing = []

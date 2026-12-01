@@ -41,15 +41,13 @@ else.
 | `codex` | `codex exec -C` runs in the frozen worktree (the companion fallback too); absolute paths in the lens |
 | `cursor` | `--trust` grants the launch cwd; absolute paths in the prompt |
 | `grok` | `--tools` allowlists reads; absolute paths in the prompt file |
-| `opencode` | **cannot take out-of-project paths at all** — see below |
+| `opencode` | **reads the one evidence directory explicitly allowed by its project config** — see below |
 
-`opencode` refuses anything outside the project root
-(`permission=external_directory`: left at `ask` it is auto-rejected and fatal
-headless -- measured, died in seven seconds having read nothing; the review
-config now sets it to `deny`, which returns an error and lets the leg go on, but
-the file is still unread) and has no `--add-dir`. Its evidence therefore has
-to live *inside* the project. **Declare those paths to the certification**
-rather than excusing them:
+`opencode` has no `--add-dir`. The review launcher materializes the diff,
+base-side blobs, blob IDs and commits in `$RUN_DIR/evidence`; configure
+`external_directory` to allow only that literal directory, as described in the
+review skill. Other external reads are denied. Declare the target scaffolding
+to the certification:
 
 ```bash
 verify-target.sh "$REVIEW_TARGET_DIR" "$REVIEW_HEAD" opencode.json REVIEW-CLAIMS.md
@@ -65,13 +63,12 @@ not see a modified scaffold at all.
 **Keep the run's own output directory writable.** Every family redirects its log
 into `$RUN_DIR` (`$RUN_DIR/review.log`, `review.out`, `review.json`), and the
 prompt file is written there too. Making `$RUN_DIR` itself read-only fails the
-shell redirection *before* the delegate launches. Put the evidence in
-`$RUN_DIR/evidence/` and freeze only that:
+shell redirection *before* the delegate launches. For opencode and agy, the prompt builder owns `$RUN_DIR/evidence/`; do not pre-place files there. For other material, use a separate directory and freeze only that:
 
 ```bash
-mkdir -p "$RUN_DIR/evidence"
-# … materialize into $RUN_DIR/evidence/ …
-chmod -R a-w "$RUN_DIR/evidence"     # not $RUN_DIR — the log still needs writing
+mkdir -p "$RUN_DIR/extra-evidence"
+# … materialize into $RUN_DIR/extra-evidence/ …
+chmod -R a-w "$RUN_DIR/extra-evidence"     # not $RUN_DIR — the log still needs writing
 ```
 
 ## The four properties
@@ -87,7 +84,7 @@ Check these, not the syntax of the example below:
 2. **Explicit inventory**, not a glob — a `*.md` digest silently ignores
    a `handler.py` you also placed there.
 3. **Immutable for the duration**, not merely equal at the endpoints:
-   make `$RUN_DIR/evidence` unwritable before launch — **not `$RUN_DIR`
+   make `$RUN_DIR/extra-evidence` unwritable before launch — **not `$RUN_DIR`
    itself**, which every leg still needs writable for its own log and prompt
    file. Edit → read → restore passes a before/after digest.
 4. **Digest held by the lead**, never written into a granted directory,
@@ -96,11 +93,12 @@ Check these, not the syntax of the example below:
 
 ```bash
 set -o pipefail
-EVIDENCE=("$RUN_DIR/evidence/parent-file.md")
+mkdir -p "$RUN_DIR/extra-evidence"
+EVIDENCE=("$RUN_DIR/extra-evidence/parent-file.md")
 git -C "$REPO" show "$OTHER_REV":path/to/file.md > "${EVIDENCE[0]}"
 [ -s "${EVIDENCE[0]}" ] || { echo "no evidence: wrong rev or path" >&2; exit 1; }
 EVIDENCE_SHA=$(sha256sum "${EVIDENCE[@]}" | sha256sum)   # lead-held, never on disk
-chmod -R a-w "$RUN_DIR/evidence"                         # NOT $RUN_DIR: the log needs writing
+chmod -R a-w "$RUN_DIR/extra-evidence"                         # NOT $RUN_DIR: the log needs writing
 
 # `if`, not a bare call + `$?` — a caller's `set -e` would exit before the
 # capture and leave $RUN_DIR unwritable (agy-runtime.md, retry section).
@@ -108,7 +106,7 @@ if agy -p "$(cat "$RUN_DIR/prompt.md")" --model <gemini-tier> --mode plan --sand
        --add-dir "$REVIEW_TARGET_DIR" --add-dir "$RUN_DIR" --print-timeout 15m0s
 then status=0; else status=$?; fi
 
-chmod -R u+w "$RUN_DIR/evidence"
+chmod -R u+w "$RUN_DIR/extra-evidence"
 [ "$(sha256sum "${EVIDENCE[@]}" | sha256sum)" = "$EVIDENCE_SHA" ] \
   || { echo "evidence changed during the run — discard this review" >&2; exit 1; }
 [ "$status" -eq 0 ] || { echo "agy exited $status — the review did not complete" >&2; exit "$status"; }
@@ -129,3 +127,5 @@ no matter how carefully the surrounding prose is argued. Ask where the
 record lives, what input would make the check fire, over what window it
 holds, whose exit status you are returning — and whether the runtime
 file already answered the question.
+
+The generated `DIFF.patch` includes changes to `.env` files. Native Windows paths are not supported by the opencode lock-down.

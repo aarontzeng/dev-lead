@@ -1,6 +1,6 @@
 ---
 name: opencode-implement
-description: Delegate a well-scoped implementation to the OpenCode CLI's free model pool in an isolated git worktree with a machine-enforced no-push permission config, then verify independently before merge. Use for LOW-risk mechanical work where the free pool is the cheapest capable tier, when paid quota should be preserved, or when the user asks to let opencode implement something.
+description: Delegate a well-scoped implementation to the OpenCode CLI's free model pool in an isolated git worktree with a shell-command push-deny configuration, then verify independently before merge. Use for LOW-risk mechanical work where the free pool is the cheapest capable tier, when paid quota should be preserved, or when the user asks to let opencode implement something.
 ---
 
 # Delegate implementation to opencode, then verify
@@ -71,7 +71,7 @@ wins; see runtime:
 }
 ```
 
-No-push machine-enforced (measured: the deny fires, the model is told,
+Shell push patterns are denied (execute and MCP remain open; this is not a machine-enforced no-push boundary). Measured: the deny fires, the model is told,
 reports MACHINE-DENIED, and continues — no silent death), tests and file
 edits free. The instruction layer is the belt on top — measured: a free-pool
 delegate refused a push by quoting the user's global no-push rule before the
@@ -134,8 +134,7 @@ This family's specifics:
   loop, not the verification.
 - Git rules to state verbatim: MAY `git add`/`git commit` on the worktree
   branch, plain-English messages, no AI-authorship trailers, NEVER
-  push/reset/checkout/clean (the config enforces it; saying it saves a
-  denied attempt).
+  push/reset/checkout/clean (the config denies shell push patterns, but does not enforce a no-push boundary).
 
 ## After it finishes: verify before anything is trusted
 

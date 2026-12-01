@@ -8,7 +8,7 @@
 # branch name, a "frozen" directory something else is still writing to).
 # Both measured bugs in this repo's own shell fragments were in this class.
 #
-# Usage:  freeze-target.sh <repo-dir> <committish> <dest-dir> [--clone] [--opencode-lockdown]
+# Usage:  freeze-target.sh <repo-dir> <committish> <dest-dir> [--clone] [--opencode-lockdown] [--evidence-dir <absolute-dir>]
 # Prints: the resolved 40-char SHA on stdout (capture it as REVIEW_HEAD)
 #
 # --opencode-lockdown: also write the opencode review leg's read-only
@@ -18,6 +18,9 @@
 # It is untracked scaffolding: declare it to verify-target.sh. A commit that
 # tracks opencode.json, opencode.jsonc or .opencode is refused -- writing over a
 # tracked file mutates the reviewed tree (use the skill's bracket recipe).
+#
+# --evidence-dir: with --opencode-lockdown, allow only this absolute literal
+# evidence directory for external reads; omit it for a deny-only scaffold.
 #
 # --clone: for a reader that can see only the frozen directory. A worktree's
 # .git is a one-line pointer file into the main repo's .git/worktrees/, outside
@@ -35,19 +38,39 @@ here=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || 
 # resolved up front, before anything is created, so it cannot fail past cleanup
 [ -x "$here/renorm-only.sh" ] || die "cannot find renorm-only.sh next to ${BASH_SOURCE[0]}"
 
-usage="usage: freeze-target.sh <repo-dir> <committish> <dest-dir> [--clone] [--opencode-lockdown]"
+usage="usage: freeze-target.sh <repo-dir> <committish> <dest-dir> [--clone] [--opencode-lockdown] [--evidence-dir <absolute-dir>]"
 mode=worktree
 lockdown=0
+evidence=
 [ $# -ge 3 ] || die "$usage"
 repo=$1; committish=$2; dest=$3
 shift 3
-for opt in "$@"; do
+while [ $# -gt 0 ]; do
+  opt=$1; shift
   case "$opt" in
     --clone) [ "$mode" = worktree ] || die "--clone given twice; $usage"; mode=clone ;;
     --opencode-lockdown) [ "$lockdown" = 0 ] || die "--opencode-lockdown given twice; $usage"; lockdown=1 ;;
+    --evidence-dir) [ -z "$evidence" ] || die "--evidence-dir given twice"; [ $# -gt 0 ] && [ -n "$1" ] || die "--evidence-dir needs a path"; evidence=$1; shift ;;
     *) die "unknown option '$opt'; $usage" ;;
   esac
 done
+[ -z "$evidence" ] || [ "$lockdown" = 1 ] || die "--evidence-dir requires --opencode-lockdown"
+if [ -n "$evidence" ]; then
+  # macOS TMPDIR ends in a slash, so "$TMPDIR/x" holds "//"
+  while [[ $evidence == *//* ]]; do evidence=${evidence//\/\//\/}; done
+  while [ "${evidence%/}" != "$evidence" ]; do evidence=${evidence%/}; done
+  [ -n "$evidence" ] || die "--evidence-dir must name a non-root absolute directory"
+  python3 -c 'import sys; sys.path.pop(0); exec(sys.stdin.buffer.read())' "$here" "$evidence" <<'PYCODE' || die "--evidence-dir must be an absolute literal path accepted by the lockdown checker"
+import sys
+sys.path.insert(0, sys.argv[1])
+import importlib.util
+spec = importlib.util.spec_from_file_location("lockdown", sys.argv[1] + "/check-opencode-lockdown.py")
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+p = sys.argv[2]
+sys.exit(0 if m._literal_path(p + "/*") else 1)
+PYCODE
+fi
 
 require_git_repo "$repo" "repo dir"
 
@@ -113,7 +136,8 @@ if [ "$mode" = clone ]; then
     || refuse "cannot check out $sha in the clone"
 else
   # --detach: no branch, so nothing can advance this worktree under the reviewer.
-  git -C "$repo" worktree add --detach "$dest" "$sha" >/dev/null \
+  # no hooks: a post-checkout hook would run with the reviewed tree as its directory
+  git -c core.hooksPath=/dev/null -C "$repo" worktree add --detach "$dest" "$sha" >/dev/null \
     || die "git worktree add failed (nothing was removed: the path may belong to someone else)"
   # Ours from here: an interruption (mid lock-down write, say) removes it, as in clone mode.
   trap 'refuse "interrupted by a signal"' INT TERM HUP
@@ -145,22 +169,33 @@ if [ "$lockdown" = 1 ]; then
 {
   "$schema": "https://opencode.ai/config.json",
   "permission": {
-    "bash": {
-      "*": "deny",
-      "git status*": "allow",
-      "git log*": "allow",
-      "git diff*": "allow",
-      "git show*": "allow",
-      "git rev-parse*": "allow"
-    },
+    "*": "deny",
+    "read": {"*": "allow", "*.env": "deny", "*.env.*": "deny", "*.env.example": "allow"},
+    "grep": "allow",
+    "glob": "allow",
+    "list": "allow",
+    "skill": "deny",
+    "bash": "deny",
     "edit": "deny",
     "external_directory": "deny"
   }
 }
 JSON
-  # a-w: an allow-listed `git diff --output=opencode.json` cannot rewrite it mid-run.
+  if [ -n "$evidence" ]; then
+    python3 -c 'import sys; sys.path.pop(0); exec(sys.stdin.buffer.read())' "$dest/opencode.json" "$evidence" <<'PYCODE' || refuse "cannot write evidence permission"
+import json, sys
+path, evidence = sys.argv[1:]
+with open(path, encoding="utf-8") as f:
+    cfg = json.load(f)
+cfg["permission"]["external_directory"] = {"*": "deny", evidence + "/*": "allow"}
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=2)
+    f.write("\n")
+PYCODE
+  fi
+  # Keep the scaffold read-only during the run.
   chmod a-w "$dest/opencode.json" || refuse "cannot make opencode.json read-only"
-  python3 "$here/check-opencode-lockdown.py" "$dest" >/dev/null \
+  python3 "$here/check-opencode-lockdown.py" "$dest" ${evidence:+"$evidence"} >/dev/null \
     || refuse "the written opencode.json does not pass check-opencode-lockdown.py"
 fi
 trap - INT TERM HUP

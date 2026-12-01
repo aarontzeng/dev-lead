@@ -164,9 +164,8 @@ claims deserve a measurement per *role* before they're trusted.
 Prefer a boundary the model *cannot* cross to one it is asked not to cross:
 
 - Read-only reviewers get **permission configs / sandboxes** that deny writes
-  and deny shell except whitelisted git reads — not a "please be read-only"
-  sentence.
-- No-push is enforced by omission: `git push` simply isn't on any allow-list.
+  and restrict shell according to each adapter; opencode review denies shell entirely.
+- No-push enforcement varies by adapter. OpenCode implement denies shell push patterns but execute and MCP remain open; use the instruction and refs tripwire.
 - Write delegates work in **isolated git worktrees**, never the main checkout.
 
 Instruction-level rules still matter as the second layer: a delegate that

@@ -71,7 +71,7 @@ for a, spec in d.items():
                  else "runs in the CALLER's cwd: cd into the target first")
         print("%-9s %-10s %-8s %-6s %-14s %-9s %s; %s" % (a, role, tgt, base, pf, add, brief, where))
 print("\nAn option marked '-' is REFUSED for that adapter, never dropped. agy review refuses a git worktree target: freeze with freeze-target.sh --clone.")
-print("opencode has no add-dir: copy context files INTO the frozen target. opencode review also needs the lock-down opencode.json in --target (checked when the command runs): freeze with freeze-target.sh --opencode-lockdown to have it written.")
+print("OpenCode review needs a lock-down config: create RUN_DIR first, then freeze once with --opencode-lockdown --evidence-dir <RUN_DIR/evidence>. A deny-only scaffold cannot launch a review.")
 print("--allow-checkout-config omits the checkout configuration check; use only for a checkout the lead trusts.")
 print("Fix rounds: put points already rebutted or recorded as known limits in $RUN_DIR/rebutted.md beside the brief; framed legs get them under a do-not-re-raise instruction.")
 PY
@@ -504,7 +504,7 @@ if frame:
         # command RUNS, in the tree the leg will use, and a failure stops the paid run.
         cmd = "python3 %s %s && %s" % (
             shlex.quote(os.path.join(os.environ["HERE"], "check-opencode-lockdown.py")),
-            shlex.quote(os.environ.get("TARGET", "")), cmd)
+            shlex.quote(os.environ.get("TARGET", "")) + (' "$RUN_DIR/evidence"' if r.get("prompt_evidence") else ""), cmd)
 elif r["prompt_delivery"] == "stdin":
     cmd += ' < %s' % BRIEF
 

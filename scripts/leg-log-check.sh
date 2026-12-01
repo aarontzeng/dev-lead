@@ -147,12 +147,15 @@ if not hits:
              "will not help. If YOUR time cap ended the leg (timeout(1) exits 124) mid-read, "
              "what it read can be kept: from the "
              "SAME target directory (its opencode.json still in place) run `python3 -I "
-             "%s opencode . && echo 'Your time is up: read nothing more. Write your report now "
+             "%s opencode . && python3 -I %s . %s && echo 'Your time is up: read nothing more. Write your report now "
              "from what you have read; mark every claim you did not reach NOT REACHED.' | "
-             "opencode run -s %s -m <the same model> > resume.log 2>&1` (the report goes to stdout, "
+             "opencode run -s %s -m <the same model> > %s 2>&1` (the report goes to stdout, "
              "--print-logs to stderr: check the file that holds BOTH) -- a partial report: its "
              "NOT REACHED claims are unreviewed. Otherwise rerun with a longer cap or a "
-             "narrower brief" % (step, session, shlex.quote(os.path.join(os.environ["HERE"], "check-checkout-config.py")), session))
+             "narrower brief" % (step, session, shlex.quote(os.path.join(os.environ["HERE"], "check-checkout-config.py")),
+                shlex.quote(os.path.join(os.environ["HERE"], "check-opencode-lockdown.py")),
+                shlex.quote(os.path.join(os.path.dirname(os.path.abspath(log)), "evidence")), session,
+                shlex.quote(os.path.join(os.path.dirname(os.path.abspath(log)), "resume.log"))))
     fail("no verdict in the output (expected /%s/) -- the leg did not deliver a "
          "review; an error or an empty run looks exactly like this" % expect)
 if refused:

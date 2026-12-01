@@ -356,8 +356,7 @@ codex and wrong everywhere else:
 - **agy** auto-denies an unlisted shell command in headless mode and kills the
   run with ZERO output. The leg died in about 90 seconds having read nothing.
   The runtime file already records this failure shape; the brief walked into it.
-- **opencode** was under a config denying `bash: {"*": "deny"}` except five git
-  reads. It survived only because a denial comes back to that model as a
+- **opencode** used a historical config; current reviews deny shell. It survived only because a denial comes back to that model as a
   message and it fell back to its own file tools (`auto-rejecting` count 0) —
   luck, not design.
 - **codex** and **cursor** were fine, which is exactly why the mistake is easy
