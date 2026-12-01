@@ -107,11 +107,11 @@
     "effort": {
       "mechanism": "model_suffix",
       "examples": [
-        "gemini-3.8-flash-medium",
-        "gemini-3.8-flash-high",
-        "gemini-3.8-flash-low"
+        "gemini-4-neon-medium",
+        "gemini-4-neon-high",
+        "gemini-4-neon-low"
       ],
-      "note": "A bare tier name is REJECTED: `--model gemini-3.8-flash` errors with `requires --effort (available: low, medium, high)`. `--model gemini-3.8-flash --effort medium` also works, but the suffixed form is self-contained and cannot disagree with a flag. Verified 2026-09-08 by running all three spellings."
+      "note": "Use the suffixed model id for the desired tier; verify the available model ids on the host."
     },
     "timeout": {
       "review": 25,

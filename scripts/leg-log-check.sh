@@ -44,8 +44,8 @@ fail() { echo "leg-log-check: FAILED ($adapter): $*" >&2; exit 1; }
 [ -f "$log" ] || fail "no log at $log"
 [ -s "$log" ] || fail "the log is empty -- the leg produced nothing"
 
-ADAPTER="$adapter" LOG="$log" EXPECT="$expect" python3 -c 'import sys; sys.path.pop(0); exec(sys.stdin.buffer.read())' <<'PY'
-import json, os, re, sys
+ADAPTER="$adapter" LOG="$log" EXPECT="$expect" HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)" python3 -c 'import sys; sys.path.pop(0); exec(sys.stdin.buffer.read())' <<'PY'
+import json, os, re, shlex, sys
 
 adapter, log = os.environ["ADAPTER"], os.environ["LOG"]
 # A verdict word counts only in VERDICT POSITION: at the start of a line or
@@ -146,13 +146,13 @@ if not hits:
              "after that line first: a provider error, quota or refusal there means resuming "
              "will not help. If YOUR time cap ended the leg (timeout(1) exits 124) mid-read, "
              "what it read can be kept: from the "
-             "SAME target directory (its opencode.json still in place) pipe a message such "
-             "as \"Your time is up: read nothing more. Write your report now from what you "
-             "have read; mark every claim you did not reach NOT REACHED.\" into `opencode "
-             "run -s %s -m <the same model> > resume.log 2>&1` (the report goes to stdout, "
+             "SAME target directory (its opencode.json still in place) run `python3 -I "
+             "%s opencode . && echo 'Your time is up: read nothing more. Write your report now "
+             "from what you have read; mark every claim you did not reach NOT REACHED.' | "
+             "opencode run -s %s -m <the same model> > resume.log 2>&1` (the report goes to stdout, "
              "--print-logs to stderr: check the file that holds BOTH) -- a partial report: its "
              "NOT REACHED claims are unreviewed. Otherwise rerun with a longer cap or a "
-             "narrower brief" % (step, session, session))
+             "narrower brief" % (step, session, shlex.quote(os.path.join(os.environ["HERE"], "check-checkout-config.py")), session))
     fail("no verdict in the output (expected /%s/) -- the leg did not deliver a "
          "review; an error or an empty run looks exactly like this" % expect)
 if refused:

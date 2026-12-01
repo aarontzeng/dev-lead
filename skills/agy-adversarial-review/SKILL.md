@@ -119,7 +119,7 @@ RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/agy-review.XXXXXX")   # fresh per leg
 # The roster names the model for this leg (roster.py plan); this is an
 # example spelling. Confirm it is in the account catalogue; if not, pick an
 # available suffix variant.
-AGY_MODEL=gemini-3.8-flash-high
+AGY_MODEL=gemini-4-neon-high
 BASE=$(git -C "$REVIEW_TARGET_DIR" merge-base origin/main HEAD)   # the span: see below
 DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 eval "$("$DEV_LEAD/scripts/leg-cmd.sh" agy review --model "$AGY_MODEL" \
@@ -167,7 +167,7 @@ Role-specific choices in that command:
   a run that hits the timeout returns PARTIAL output, which is not a review.
 - **Gemini model, effort omitted** — `AGY_MODEL` above is an EXAMPLE
   spelling; the model is whatever the roster names for this leg (the
-  maintainer's example roster says `gemini-3.8-flash-medium`), and only when
+  maintainer's example roster says `gemini-4-neon-medium`), and only when
   the account catalogue offers it. The
   `-high` suffix IS the effort; do not pass `--effort` (measured: omitting it
   works, and a mismatched value is a hard CLI error, so the flag can only

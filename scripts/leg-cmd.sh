@@ -12,7 +12,7 @@
 #   leg-cmd.sh <adapter> <role> --model <model> [--effort <e>] [--target <dir>]
 #              [--base <ref>] [--prompt-file <f>] [--run-dir <dir>]
 #              [--add-dir <dir> ...] [--timeout <minutes>] [--allow-bash <prefix> ...]
-#              [--head <rev>] [--no-triage <reason>] [--check]
+#              [--head <rev>] [--no-triage <reason>] [--check] [--allow-checkout-config]
 #
 # Not every option applies to every adapter, and one that does not is REFUSED,
 # never dropped: --target/--base/--prompt-file only where the adapter's template
@@ -27,7 +27,7 @@
 # so a composed implement launch failed its own brief guard.
 #
 # Prints the command on stdout and the adapter's gotchas on stderr, so
-#   eval "$(leg-cmd.sh agy review --model gemini-3.8-flash-medium --target "$T")"
+#   eval "$(leg-cmd.sh agy review --model gemini-4-neon-medium --target "$T")"
 # stays usable while the warnings still reach a human.
 set -euo pipefail
 
@@ -72,14 +72,15 @@ for a, spec in d.items():
         print("%-9s %-10s %-8s %-6s %-14s %-9s %s; %s" % (a, role, tgt, base, pf, add, brief, where))
 print("\nAn option marked '-' is REFUSED for that adapter, never dropped. agy review refuses a git worktree target: freeze with freeze-target.sh --clone.")
 print("opencode has no add-dir: copy context files INTO the frozen target. opencode review also needs the lock-down opencode.json in --target (checked when the command runs): freeze with freeze-target.sh --opencode-lockdown to have it written.")
+print("--allow-checkout-config omits the checkout configuration check; use only for a checkout the lead trusts.")
 print("Fix rounds: put points already rebutted or recorded as known limits in $RUN_DIR/rebutted.md beside the brief; framed legs get them under a do-not-re-raise instruction.")
 PY
     exit 0 ;;
 esac
-[ $# -ge 2 ] || die "usage: leg-cmd.sh <adapter> <role> --model <model> [--effort <e>] [--target <dir>] [--base <ref>] [--prompt-file <f>] [--run-dir <dir>] [--add-dir <dir> ...] [--timeout <minutes>] [--allow-bash <prefix> ...] [--head <rev>] [--no-triage <reason>] [--check]  (each option only where the adapter takes it; see the header of this script)"
+[ $# -ge 2 ] || die "usage: leg-cmd.sh <adapter> <role> --model <model> [--effort <e>] [--target <dir>] [--base <ref>] [--prompt-file <f>] [--run-dir <dir>] [--add-dir <dir> ...] [--timeout <minutes>] [--allow-bash <prefix> ...] [--head <rev>] [--no-triage <reason>] [--check] [--allow-checkout-config]  (each option only where the adapter takes it; see the header of this script)"
 ADAPTER=$1; ROLE=$2; shift 2
 
-MODEL=""; EFFORT=""; TARGET=""; BASE=""; PROMPT_FILE=""; RUN_DIR_ARG=""; HEAD=""; NO_TRIAGE=""; HEAD_GIVEN=0; NO_TRIAGE_GIVEN=0; CHECK=0; ADD_DIRS=""; ALLOW_BASH=""; TIMEOUT=""; TIMEOUT_GIVEN=0
+MODEL=""; EFFORT=""; TARGET=""; BASE=""; PROMPT_FILE=""; RUN_DIR_ARG=""; HEAD=""; NO_TRIAGE=""; HEAD_GIVEN=0; NO_TRIAGE_GIVEN=0; CHECK=0; ADD_DIRS=""; ALLOW_BASH=""; ALLOW_CONFIG=0; TIMEOUT=""; TIMEOUT_GIVEN=0
 # Every value option checks its value is there before `shift 2`: under
 # `set -e`, `shift 2` with one argument left exits 1 with NO message, so a
 # trailing `--model` used to end the script silently (found 2026-09-25).
@@ -109,6 +110,7 @@ while [ $# -gt 0 ]; do
                      case "$2" in *"$c"*) die "--allow-bash: a command prefix may not contain '$c' (permission-rule syntax in Bash(<prefix>:*)); name the literal command" ;; esac
                    done
                    ALLOW_BASH="$ALLOW_BASH$2"$'\n'; shift 2 ;;
+    --allow-checkout-config) ALLOW_CONFIG=1; shift ;;
     --check)       CHECK=1; shift ;;
     *) die "unknown option: $1" ;;
   esac
@@ -118,7 +120,7 @@ done
 ADAPTER="$ADAPTER" ROLE="$ROLE" MODEL="$MODEL" EFFORT="$EFFORT" TARGET="$TARGET" \
 BASE="$BASE" PROMPT_FILE="$PROMPT_FILE" RUN_DIR_ARG="$RUN_DIR_ARG" HEAD="$HEAD" NO_TRIAGE="$NO_TRIAGE" \
 HEAD_GIVEN="$HEAD_GIVEN" NO_TRIAGE_GIVEN="$NO_TRIAGE_GIVEN" TIMEOUT="$TIMEOUT" TIMEOUT_GIVEN="$TIMEOUT_GIVEN" \
-CHECK="$CHECK" DATA="$DATA" ADD_DIRS="$ADD_DIRS" ALLOW_BASH="$ALLOW_BASH" HERE="$HERE" python3 -c 'import sys; sys.path.pop(0); exec(sys.stdin.buffer.read())' <<'PY'
+CHECK="$CHECK" ALLOW_CONFIG="$ALLOW_CONFIG" DATA="$DATA" ADD_DIRS="$ADD_DIRS" ALLOW_BASH="$ALLOW_BASH" HERE="$HERE" python3 -c 'import sys; sys.path.pop(0); exec(sys.stdin.buffer.read())' <<'PY'
 import json, os, re, shlex, sys
 
 # One absolute --target for everything below: the gate reads HEAD with
@@ -752,6 +754,13 @@ else:
     guard = 'test -n "$RUN_DIR" && test -s %s' % brief
     why = "RUN_DIR unset, or brief empty/missing:"
 pre.append("%s || { echo 'leg-cmd: %s' %s >&2; false; } &&" % (guard, why, brief))
+if os.environ.get("ALLOW_CONFIG") == "1" and a not in ("cursor", "codex", "opencode"):
+    sys.exit("leg-cmd: %s does not take --allow-checkout-config: it has no checkout configuration check" % a)
+if a in ("cursor", "codex", "opencode") and os.environ.get("ALLOW_CONFIG") != "1":
+    directory = os.environ.get("TARGET") if ("{TARGET}" in " ".join(r["argv"]) or r.get("prompt_frame")) else None
+    pre.append("python3 -I %s %s %s &&" % (
+        shlex.quote(os.path.join(os.environ["HERE"], "check-checkout-config.py")),
+        shlex.quote(a), shlex.quote(directory) if directory else '"$PWD"'))
 # Same Windows limit, for an argv brief that IS the lens (prompt.md, or task.md
 # for implement). A framed argv role is measured above, on framed-prompt.md.
 if windows and delivery == "argv" and not frame:
@@ -761,5 +770,6 @@ print(cmd)
 
 if os.environ.get("CHECK") == "1":
     print("# --check: verify the model string yourself, e.g. "
-          "`cursor-agent models`, `opencode models`, `agy models`", file=w)
+          "`cursor-agent models`, `opencode models`, `agy models` -- from an empty directory: "
+          "inside a checkout `opencode models` runs that checkout's plugins", file=w)
 PY

@@ -86,10 +86,12 @@ checking costs one grep.
 ## Run it
 
 ```bash
+DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 # RUN_DIR was created in the worktree step above.
 # Write the task prompt to "$RUN_DIR/task.md" in its own FOREGROUND step.
 
-cd "$WORKTREE" && opencode run --print-logs --log-level info \
+cd "$WORKTREE" && python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" opencode "$PWD" && \
+opencode run --print-logs --log-level info \
   -m 'opencode/<free-model>#<effort>' \
   < "$RUN_DIR/task.md" > "$RUN_DIR/impl.log" 2>&1
 ```

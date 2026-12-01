@@ -74,7 +74,7 @@ risk observable instead of assumed away.
 # Write the task prompt to "$RUN_DIR/task.md" in its own step.
 # Confirm this Gemini model is in the account catalogue; if not, pick an
 # available suffix variant.
-AGY_MODEL=gemini-3.8-flash-high
+AGY_MODEL=gemini-4-neon-high
 
 agy -p "$(cat "$RUN_DIR/task.md")" \
     --model "$AGY_MODEL" \
@@ -95,7 +95,7 @@ Role-specific choices:
 - **`--mode accept-edits`** is the write mode and the whole point.
 - **`--add-dir "$WORKTREE"`** — the worktree, never the main checkout.
 - **`--print-timeout 20m0s`** — implementations run longer than reviews.
-- **Gemini model tier** — the default is `gemini-3.8-flash-high` (the
+- **Gemini model tier** — the default is `gemini-4-neon-high` (the
   roster's), with the `-high` suffix; the suffix IS the effort, so change only
   `AGY_MODEL` to `-medium` or `-low` if the task calls for it, nothing else.
   Verify from the log which model actually served (runtime file); a model

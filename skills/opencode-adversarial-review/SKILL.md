@@ -177,12 +177,14 @@ threat model here is an honest model taking a lazy shortcut — which the
 denials catch — and the post-run bracket below is what catches everything
 else; a hostile-input review needs an OS-level read-only sandbox instead.
 Verify what actually governs before spending a run: `opencode debug agent`
-prints the merged rule array in evaluation order (runtime file). Use the
+prints the merged rule array in evaluation order (runtime file) -- in the
+target only behind `check-checkout-config.py opencode`, since a debug command
+runs the checkout's own plugins. Use the
 default agent with this config. A denied call comes back to the model as a
 message, so an over-curious reviewer reports MACHINE-DENIED and keeps
 reviewing instead of dying.
 
-The emitted `leg-cmd.sh` command begins with
+After the checkout configuration guard, the emitted `leg-cmd.sh` command runs
 [`check-opencode-lockdown.py`](../../scripts/check-opencode-lockdown.py) on the target and stops the run when
 `opencode.json` is not exactly the shape below: only `$schema` and `permission`, `edit` denied, `bash` and
 `external_directory` deny-by-default with at most the five read-only git rules (bash) or literal absolute paths
@@ -294,7 +296,9 @@ the builder, then the leg inside the frozen target, in a subshell so your own cw
 is kept:
 
 ```bash
-{ python3 "$DEV_LEAD/scripts/check-opencode-lockdown.py" "$REVIEW_TARGET_DIR" && \
+DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
+{ python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" opencode "$REVIEW_TARGET_DIR" && \
+  python3 "$DEV_LEAD/scripts/check-opencode-lockdown.py" "$REVIEW_TARGET_DIR" && \
   python3 "$DEV_LEAD/scripts/review-prompt.py" --adapter opencode --base "$BASE" \
     --target "$REVIEW_TARGET_DIR" < "$RUN_DIR/prompt.md" > "$RUN_DIR/framed-prompt.md" && \
   ( cd "$REVIEW_TARGET_DIR" && opencode run --print-logs --log-level info \

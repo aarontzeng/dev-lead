@@ -54,7 +54,7 @@ this. The starting numbers come from the calibration journals and the 2026-11-06
 
 | key | meaning |
 |---|---|
-| `mechanism` | `model_suffix` -- the effort is part of the model string (`gemini-3.8-flash-high`), and `--effort` is refused; `flag` -- a dedicated flag; `config_only` -- no per-call control (no shipped adapter since 0.6.28; `roster.py config-effort` still serves one); `none` -- the suite passes no effort for the role, its CLI default applies. |
+| `mechanism` | `model_suffix` -- the effort is part of the model string (`gemini-4-neon-high`), and `--effort` is refused; `flag` -- a dedicated flag; `config_only` -- no per-call control (no shipped adapter since 0.6.28; `roster.py config-effort` still serves one); `none` -- the suite passes no effort for the role, its CLI default applies. |
 | `flag` | The flag a `flag` mechanism uses (`--effort`, `--variant`). |
 | `flag_by_role` | A role whose flag is spelled differently (codex review: `model_reasoning_effort`, passed as `-c model_reasoning_effort=<e>`). |
 | `applies_to_role` | Scopes the mechanism to ONE role. The adapter's other roles follow their own `argv`: an `{EFFORT}` placeholder there means a flag, none means the role takes no effort (claude used it from 0.6.35 to 0.6.55, while its implement took no effort; no shipped adapter since). |

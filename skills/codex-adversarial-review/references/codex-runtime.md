@@ -73,6 +73,8 @@ wrap the thing that takes the time.**
   expect it.
 
   ```bash
+  DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
+  python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" codex "$REVIEW_TARGET_DIR" && \
   codex exec --sandbox read-only --cd "$REVIEW_TARGET_DIR" \
     -c model_reasoning_effort=<effort> -m <model> \
     "$(cat "$RUN_DIR/prompt.md")" < /dev/null > "$RUN_DIR/review.out" 2>&1
@@ -85,9 +87,11 @@ wrap the thing that takes the time.**
 
   ```bash
   # 1. launch (returns immediately, prints the job id)
-  cd "$WORKTREE" && node "$SCRIPT" task --background --write --fresh \
+  DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
+  JOB=   # a refused launch must not leave an earlier job's id behind
+  cd "$WORKTREE" && python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" codex "$PWD" && node "$SCRIPT" task --background --write --fresh \
       --model <model> --effort <effort> --prompt-file "$TASK_FILE" \
-      > "$RUN_DIR/launch.log" 2>&1
+      > "$RUN_DIR/launch.log" 2>&1 &&
   JOB=$(grep -o 'task-[a-z0-9-]*' "$RUN_DIR/launch.log" | head -1)
 
   # 2. THIS is what goes in the host's background mechanism.
@@ -288,13 +292,16 @@ jobs (`status`/`result`) and `task --write`. On a machine without Claude
 Code, both roles run against the codex CLI directly:
 
 ```bash
+DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 # review leg (read-only) — the lens framed, fed on stdin, output to a file
+python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" codex "$REVIEW_TARGET_DIR" && \
 python3 "$DEV_LEAD/scripts/codex-review-prompt.py" --base "$BASE" --target "$REVIEW_TARGET_DIR" \
   < "$RUN_DIR/prompt.md" > "$RUN_DIR/framed-prompt.md" && \
 codex exec --sandbox read-only --cd "$REVIEW_TARGET_DIR" -m <model> -c model_reasoning_effort=<tier> \
   -o "$RUN_DIR/review.md" -- - < "$RUN_DIR/framed-prompt.md" > "$RUN_DIR/review.log" 2>&1
 
 # implement leg (workspace-write) — inside the worktree the lead created
+python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" codex "$WORKTREE" && \
 codex exec --sandbox workspace-write --cd "$WORKTREE" -m <model> \
   "$(cat "$RUN_DIR/task.md")" > "$RUN_DIR/impl.out" 2>&1
 ```

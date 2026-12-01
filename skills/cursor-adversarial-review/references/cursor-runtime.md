@@ -63,6 +63,9 @@ two meters below) and read the dashboard.
 
 ## Resolving the CLI, the account, and the catalogue
 
+Run these from an empty directory outside any checkout: a CLI started inside one
+may read that checkout's configuration (not probed for these subcommands).
+
 ```bash
 command -v cursor-agent || { echo "cursor-agent not installed"; exit 1; }
 cursor-agent --version    # measured against: 2026.08.11-e8db854

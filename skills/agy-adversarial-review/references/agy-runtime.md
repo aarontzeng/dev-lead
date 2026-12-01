@@ -482,7 +482,7 @@ gemini-3.7-flash-low
 [Google's 3.7 Flash announcement](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-3-7-flash/)
 establishes the release, not an account entitlement or a quality gate. The
 role skills then used the matching `-high`/`high` pair as their Gemini default;
-their example spellings are now `gemini-3.8-flash-high` ([`data/launch.json`](../../../data/launch.json)'s
+their example spellings are now `gemini-4-neon-high` ([`data/launch.json`](../../../data/launch.json)'s
 examples, which have calibration rows below) -- an example, not a default: the
 roster names the model for each leg, and the maintainer's own review roster has
 been `gemini-3.8-flash-medium` since 2026-09-05 (see the 2026-09-07 row). A different account must substitute an available matched

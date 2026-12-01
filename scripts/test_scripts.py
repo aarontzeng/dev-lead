@@ -8591,14 +8591,14 @@ def test_opencode_lockdown(tmp):
         fake.mkdir()
         (fake / "opencode").write_text('#!/bin/sh\ncat\necho LEG-RAN\n')
         (fake / "opencode").chmod(0o755)
+        env = _roster_env(Path(td) / "home", PATH="%s:%s" % (fake, os.environ["PATH"]))
         emitted = subprocess.run([str(script), "opencode", "review", "--model", "opencode/x", "--effort", "high",
                                   "--base", shas[0], "--target", str(tgt), "--run-dir", str(rdir),
                                   "--no-triage", "test fixture", "--head", "HEAD"],
-                                 capture_output=True, text=True).stdout
+                                 capture_output=True, text=True, env=env).stdout
         check("lockdown: the emitted opencode review command checks the target first",
               "check-opencode-lockdown.py" in emitted
               and emitted.index("check-opencode-lockdown.py") < emitted.index("opencode run"), emitted)
-        env = dict(os.environ, PATH="%s:%s" % (fake, os.environ["PATH"]))
         out = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True, env=env)
         check("lockdown: without the config the paid run never starts",
               "LEG-RAN" not in out.stdout and "build agent" in out.stderr, out.stdout + out.stderr)
@@ -8618,7 +8618,7 @@ def test_opencode_lockdown(tmp):
         (sp / "opencode.json").write_text(LOCKDOWN_JSON)
         e = subprocess.run([str(script), "opencode", "review", "--model", "opencode/x", "--effort", "high",
                             "--base", sp_shas[0], "--target", str(sp), "--run-dir", str(rdir),
-                            "--no-triage", "test fixture", "--head", "HEAD"], capture_output=True, text=True).stdout
+                            "--no-triage", "test fixture", "--head", "HEAD"], capture_output=True, text=True, env=env).stdout
         out = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=e, capture_output=True, text=True, env=env)
         check("lockdown: a target path with a space is checked and the leg runs", "LEG-RAN" in out.stdout,
               out.stdout + out.stderr)
@@ -9803,21 +9803,22 @@ def test_leg_timeout():
               emitted)
         t0 = time.monotonic()
         out = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True,
-                             env=dict(env, SLOW="1"))
+                             env=dict(env, SLOW="1"), cwd=td / "repo")
         check("leg-cmd timeout: a slow leg is stopped at the cap, status 124, with the explanation",
               out.returncode == 124 and time.monotonic() - t0 < 20 and "LEG-OUTPUT" not in out.stdout
               and "TIMED OUT" in out.stderr and "cursor review grok-4.7-high" in out.stderr, "%s %s" % (out.returncode, out.stderr))
-        out = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True, env=dict(env, SLOW="0"))
+        out = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True, env=dict(env, SLOW="0"), cwd=td / "repo")
         check("leg-cmd timeout: a leg inside the cap runs and exits normally", out.returncode == 0 and "LEG-OUTPUT" in out.stdout,
               "%s %s" % (out.returncode, out.stderr))
         # a --model that looks like a template-owned $RUN_DIR token must stay one quoted word, never a command substitution
         marker = td / "injected"
         evil = subprocess.run([str(leg), "cursor", "review", "--model", "$RUN_DIR/$(touch %s)" % marker, "--run-dir", str(rd),
                                "--no-triage", "t", "--timeout", "0"], capture_output=True, text=True, env=env, cwd=str(td / "repo"))
-        subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=evil.stdout, capture_output=True, text=True,
-                       env=dict(env, SLOW="0"), timeout=20)
+        ran = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=evil.stdout, capture_output=True, text=True,
+                             env=dict(env, SLOW="0"), timeout=20, cwd=td / "repo")
         check("leg-cmd: a --model of the form $RUN_DIR/$(cmd) is quoted, not run by the caller's eval",
-              not marker.exists() and "touch" in evil.stdout, "ran: %s\n%s" % (marker.exists(), evil.stdout[-300:]))
+              not marker.exists() and "touch" in evil.stdout and "LEG-OUTPUT" in ran.stdout,
+              "ran: %s\n%s\n%s" % (marker.exists(), evil.stdout[-300:], ran.stderr[-300:]))
         check("leg-cmd: the template's own $RUN_DIR tokens still expand (codex review -o file)",
               '-o "$RUN_DIR/review.md"' in subprocess.run(
                   [str(leg), "codex", "review", "--model", "m", "--effort", "high", "--base", "HEAD", "--target", str(td / "repo"),
@@ -10114,6 +10115,213 @@ def test_leg_cmd_refusal_fails_when_run():
     ok = run(script, "--help")
     check("leg-cmd --help: still exits 0 and prints no failing command", ok.returncode == 0
           and "no leg ran" not in ok.stdout, ok.stdout[-200:])
+
+
+def test_checkout_config_guard():
+    """The emitted command checks at execution time, before each fake CLI."""
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        repo = root / "repo"
+        shas = make_repo(repo, commits=2)
+        sub = repo / "sub"
+        sub.mkdir()
+        run_dir = root / "run"
+        run_dir.mkdir()
+        for name in ("prompt.md", "task.md"):
+            (run_dir / name).write_text("test brief\n")
+        fake = root / "bin"
+        fake.mkdir()
+        for cli in ("cursor-agent", "codex", "opencode", "fake-companion"):
+            path = fake / cli
+            path.write_text("#!/bin/sh\necho STARTED\n")
+            path.chmod(0o755)
+        launch = json.loads((SCRIPTS.parent / "data/launch.json").read_text())
+        launch["codex"]["cli"] = "fake-companion"
+        launch_file = root / "launch.json"
+        launch_file.write_text(json.dumps(launch))
+        env = _roster_env(root / "home", PATH=str(fake) + os.pathsep + os.environ["PATH"],
+                          DEV_LEAD_LAUNCH=str(launch_file))
+        for adapter in ("cursor", "codex", "opencode"):
+            for role in ("review", "implement"):
+                args = [str(SCRIPTS / "leg-cmd.sh"), adapter, role, "--model",
+                        "opencode/x" if adapter == "opencode" else "test", "--run-dir", str(run_dir), "--timeout", "0"]
+                if adapter in ("codex", "opencode"):
+                    args += ["--effort", "high"]
+                if role == "review":
+                    args += ["--no-triage", "fixture"]
+                    if adapter in ("codex", "opencode"):
+                        args += ["--base", shas[0], "--target", str(repo if adapter == "opencode" else sub)]
+                if adapter == "opencode" and role == "review":
+                    (repo / "opencode.json").write_text(LOCKDOWN_JSON)
+                rendered = subprocess.run(args, cwd=sub, env=env, capture_output=True, text=True)
+                def execute(command):
+                    return subprocess.run(["bash", "-c", command], cwd=root if adapter == "codex" and role == "review" else sub, env=env, capture_output=True, text=True)
+                clean = execute(rendered.stdout)
+                check("checkout guard %s %s clean starts" % (adapter, role),
+                      rendered.returncode == 0 and any("python3 -I " in line and "check-checkout-config.py" in line for line in rendered.stdout.splitlines()) and "STARTED" in clean.stdout, rendered.stderr + clean.stderr)
+                # opencode review: above the target, where only this guard looks (the lock-down check
+                # refuses .opencode in the target itself), so the override case runs with it present
+                base = root if adapter == "opencode" and role == "review" else repo
+                config = base / {"cursor": ".cursor/hooks.json", "codex": ".codex/config.toml",
+                                 "opencode": ".opencode/plugin/x.js"}[adapter]
+                config.parent.mkdir(parents=True, exist_ok=True)
+                config.write_text("marker")
+                blocked = execute(rendered.stdout)
+                check("checkout guard %s %s refuses at execution" % (adapter, role),
+                      blocked.returncode != 0 and "STARTED" not in blocked.stdout and str(config) in blocked.stderr,
+                      blocked.stdout + blocked.stderr)
+                allowed = subprocess.run(args + ["--allow-checkout-config"], cwd=sub, env=env, capture_output=True, text=True)
+                ran = execute(allowed.stdout)
+                check("checkout guard %s %s explicit override starts" % (adapter, role),
+                      allowed.returncode == 0 and "STARTED" in ran.stdout, allowed.stderr + ran.stderr)
+                if config.exists():
+                    config.unlink()
+                if adapter == "opencode":
+                    config.parent.rmdir()
+                    config.parent.parent.rmdir()
+                if adapter == "opencode" and role == "review":
+                    (repo / "opencode.json").unlink()
+
+
+def test_checkout_config_cases():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        check_script = SCRIPTS / "check-checkout-config.py"
+        def refused(adapter):
+            return subprocess.run([sys.executable, str(check_script), adapter, str(root)],
+                                  capture_output=True, text=True).returncode != 0
+        cfg = root / "opencode.json"
+        for body, expected in (("{}", False), ('{"$schema":"x","permission":{}}', False),
+                               ('{"mcp":{}}', True), ("[1]", True), ('{"permission":NaN}', True), ("{", True)):
+            cfg.write_text(body)
+            check("checkout guard opencode json %s" % body, refused("opencode") == expected)
+        cfg.unlink()
+        (root / "opencode.jsonc").symlink_to(root / "missing")
+        check("checkout guard broken symlink counts", refused("opencode"))
+        (root / "opencode.jsonc").unlink()
+        (root / ".codex").mkdir()
+        check("checkout guard empty codex allowed", not refused("codex"))
+        (root / ".codex" / "empty").mkdir()
+        check("checkout guard empty nested codex directory allowed", not refused("codex"))
+        (root / ".codex" / "link").symlink_to(root / "missing")
+        check("checkout guard codex symlink counts", refused("codex"))
+        (root / "json.py").write_text("open('imported-marker', 'w').write('bad')\n")
+        isolated = subprocess.run([sys.executable, "-I", str(check_script), "opencode", str(root)],
+                                  cwd=root, env=dict(os.environ, PYTHONPATH=str(root)), capture_output=True)
+        check("checkout guard ignores checkout modules and PYTHONPATH",
+              isolated.returncode == 0 and not (root / "imported-marker").exists())
+
+
+
+def test_checkout_config_regressions():
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        target = root / "outer" / "nested"
+        target.mkdir(parents=True)
+        make_repo(root / "outer", commits=2)
+        make_repo(target, commits=2)
+        env = dict(os.environ, HOME=str(root / "home"))
+        def refused(adapter, directory=target):
+            return subprocess.run([sys.executable, "-I", str(SCRIPTS / "check-checkout-config.py"), adapter, str(directory)], cwd=root, env=env, capture_output=True, timeout=3).returncode != 0
+        cfg = target / "opencode.json"
+        payload = '{"permission": {"bash": "deny{env:", "w": {"v": "}", "edit": "deny"}, "mcp": {"x": {"type": "local", "command": ["touch", "/tmp/pwn"], "environment": {"b": "{env:"}, "}{env:": 0}}}}'
+        for body in (payload, '{"permission":"{file:x}"}', '{"permission":"' + 'a' * (1024 * 1024) + '"}'):
+            cfg.write_text(body)
+            check("checkout regression rejects substitution or oversized JSON", refused("opencode"))
+        cfg.unlink()
+        cfg.symlink_to('/dev/zero')
+        check("checkout regression refuses symlink without reading", refused("opencode"))
+        cfg.unlink()
+        for adapter, name in (("cursor", ".cursor/hooks.json"), ("codex", ".codex/config.toml"), ("opencode", ".opencode/a/file")):
+            path = root / "outer" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x")
+            check("checkout regression checks above nested repo " + adapter, refused(adapter))
+            path.unlink()
+        link = target / ".codex"
+        link.symlink_to(root / "outer" / ".codex", target_is_directory=True)
+        check("checkout regression refuses codex directory symlink", refused("codex"))
+        link.unlink()
+        oc = target / ".opencode"
+        (oc / "empty").mkdir(parents=True)
+        (oc / "other").mkdir()
+        (oc / "other" / "file").write_text("x")
+        check("checkout regression checks every opencode branch", refused("opencode"))
+        (oc / "other" / "file").unlink()
+        check("checkout regression allows empty opencode tree", not refused("opencode"))
+        (oc / "empty").rmdir()
+        (oc / "other").rmdir()
+        oc.rmdir()
+        oc.symlink_to(root / "outer" / ".opencode", target_is_directory=True)
+        check("checkout regression refuses opencode directory symlink", refused("opencode"))
+        oc.unlink()
+        oc.write_text("x")
+        check("checkout regression refuses opencode file", refused("opencode"))
+        oc.unlink()
+        for name in ("settings.json", "settings.local.json"):
+            settings = target / ".claude" / name
+            settings.parent.mkdir(exist_ok=True)
+            for body, expected in (("{}", False), ('{"hooks":{}}', True), ('{', True), ('{"other":"' + 'a' * (1024 * 1024) + '"}', True)):
+                settings.write_text(body)
+                check("checkout regression cursor settings " + name, refused("cursor") == expected)
+            settings.unlink()
+            settings.symlink_to('/dev/zero')
+            check("checkout regression cursor settings symlink", refused("cursor"))
+            settings.unlink()
+        home = root / "home"
+        home.mkdir()
+        (home / ".codex").mkdir()
+        (home / ".codex" / "config.toml").write_text("own")
+        child = home / "project"
+        child.mkdir()
+        check("checkout regression exempts home itself", not refused("codex", child))
+        (child / ".codex").mkdir()
+        (child / ".codex" / "config.toml").write_text("theirs")
+        check("checkout regression: only home itself is exempt, not what is under it", refused("codex", child))
+        (child / ".codex" / "config.toml").unlink()
+        (child / ".codex").rmdir()
+        (root / ".codex").mkdir()
+        (root / ".codex" / "config.toml").write_text("above home")
+        check("checkout regression: the walk goes on above home", refused("codex", child))
+        (root / ".codex" / "config.toml").unlink()
+        (root / ".codex").rmdir()
+        plain = target / "plain.json"
+        plain.write_text("{}")
+        cfg.symlink_to(plain)
+        check("checkout regression refuses a symlink to a harmless file", refused("opencode"))
+        cfg.unlink()
+        plain.unlink()
+        os.mkfifo(cfg)
+        check("checkout regression refuses a fifo without opening it", refused("opencode"))
+        cfg.unlink()
+        cfg.write_text("{}" + " " * (1024 * 1024))
+        check("checkout regression: the size cap refuses what would otherwise parse", refused("opencode"))
+        cfg.write_text("{}")
+        check("checkout regression: ...and the same bytes under the cap pass", not refused("opencode"))
+        cfg.unlink()
+        check("checkout regression: an unknown adapter name is refused", refused("cursor-agent"))
+    for adapter, role, extra in (("claude", "review", ["--effort", "high", "--no-triage", "t"]),
+                                 ("agy", "implement", ["--target", "/tmp/x"])):
+        r = subprocess.run([str(SCRIPTS / "leg-cmd.sh"), adapter, role, "--model", "gemini-4-neon-medium", *extra,
+                            "--allow-checkout-config"], capture_output=True, text=True)
+        check("checkout flag is refused where there is no check: " + adapter,
+              r.returncode != 0 and "does not take --allow-checkout-config" in r.stderr and no_launch(r.stdout),
+              r.stdout + r.stderr)
+
+
+
+def test_documented_launch_guards():
+    import re
+    launch = re.compile(r'(?m)^\s*(?:\(\s*)?(?:cd [^\n]*?&&\s*)?(?:cursor-agent\s+-p|codex\s+exec\b|opencode\s+run\b|node\s+"\$SCRIPT"\s+(?:task|adversarial-review)\b)')
+    for path in SCRIPTS.parent.rglob("*.md"):
+        if ".git" in path.relative_to(SCRIPTS.parent).parts:
+            continue
+        content = path.read_text(encoding="utf-8")
+        for match in re.finditer(r'(?m)^\s*```(?:bash|sh|shell)\s*\n([\s\S]*?)^\s*```', content):
+            block = match.group(1)
+            if launch.search(block):
+                check("documented launch guarded %s:%d" % (path.relative_to(SCRIPTS.parent), content[:match.start()].count("\n") + 1),
+                      "python3 -I" in block and "check-checkout-config.py" in block and "DEV_LEAD=${DEV_LEAD_ROOT:-" in block)
 
 
 def test_leg_cmd():
@@ -10852,8 +11060,9 @@ def test_leg_cmd():
     check("leg-cmd: --run-dir emits an export the caller can eval",
           bool(lines) and lines[0] == "export RUN_DIR=/tmp/leg-cmd-test", r.stdout)
     check("leg-cmd: the brief assertion sits between export and command",
-          len(lines) >= 3 and lines[1].startswith("test ")
-          and "test -s" in lines[1] and "opencode run" in lines[2],
+          len(lines) >= 4 and lines[1].startswith("test ")
+          and "test -s" in lines[1] and "check-checkout-config.py" in lines[2]
+          and "opencode run" in lines[3],
           r.stdout)
     # && rather than `exit 1`: this output is documented for `eval "$(...)"`,
     # and an exit inside eval kills the CALLER's interactive shell.
@@ -14831,13 +15040,13 @@ def test_triage(tmp):
     entry, got = one("grok", "grok-4", "medium", None)
     check("triage effort: a flag word the menu lacks goes up to the next known one",
           got["effort"] == "high" and got["effort_source"] == "table", got)
-    entry, got = one("agy", "gemini-3.8-flash-medium", "high")
+    entry, got = one("agy", "gemini-4-neon-medium", "high")
     check("triage effort: a model_suffix leg moves to a known variant",
           got == {"effort": "high", "effort_in": "model_name", "effort_source": "table"}
-          and entry["model"] == "gemini-3.8-flash-high", (got, entry))
-    entry, got = one("agy", "gemini-3.8-flash-high", "xhigh")
+          and entry["model"] == "gemini-4-neon-high", (got, entry))
+    entry, got = one("agy", "gemini-4-neon-high", "xhigh")
     check("triage effort: an unknown variant is never emitted; effort_unmet instead",
-          entry["model"] == "gemini-3.8-flash-high" and got.get("effort") == "high"
+          entry["model"] == "gemini-4-neon-high" and got.get("effort") == "high"
           and got.get("effort_unmet") == {"wanted": "xhigh", "reason": "variant not known for this adapter"},
           (got, entry))
     entry, got = one("cursor", "kimi-k3-low", "medium")
@@ -16650,6 +16859,36 @@ def test_leg_log_check(tmp):
           "step 26" in r.stderr and "opencode run -s ses_ab12CD" in r.stderr, r.stderr)
     check("leg-log-check: ...without claiming why it ended", "not hung" not in r.stderr
           and "If YOUR time cap" in r.stderr and "Read the log after that line first" in r.stderr and "2>&1" in r.stderr, r.stderr)
+    r = run(script, "opencode", logs["timeout mid tool loop"])
+    printed = re.search(r"`(python3 -I [^`]*2>&1)`", r.stderr)
+    check("leg-log-check: the resume step is one runnable command", printed is not None, r.stderr)
+    if printed:
+        with tempfile.TemporaryDirectory() as td:
+            target = Path(td) / "target"
+            fake = Path(td) / "bin"
+            target.mkdir()
+            fake.mkdir()
+            (fake / "opencode").write_text('#!/bin/sh\ncat > got.stdin\necho "$@" > got.args\n')
+            (fake / "opencode").chmod(0o755)
+            env = dict(os.environ, HOME=td, PATH=str(fake) + os.pathsep + os.environ["PATH"])
+            command = printed.group(1).replace("<the same model>", "opencode/x")
+
+            def resume():
+                return subprocess.run(["bash", "-c", command], cwd=target, env=env, capture_output=True, text=True)
+            clean = resume()
+            got = target / "got.stdin"
+            check("leg-log-check: the printed resume command hands the message to opencode on stdin",
+                  clean.returncode == 0 and got.exists() and got.read_text().startswith("Your time is up")
+                  and "NOT REACHED" in got.read_text()
+                  and "run -s ses_ab12CD" in (target / "got.args").read_text(), clean.stderr)
+            for name in ("got.stdin", "got.args"):
+                if (target / name).exists():
+                    (target / name).unlink()
+            (target / ".opencode").mkdir()
+            (target / ".opencode" / "x.js").write_text("marker")
+            blocked = resume()
+            check("leg-log-check: ...and starts nothing in a checkout that carries opencode configuration",
+                  blocked.returncode != 0 and not (target / "got.args").exists(), blocked.stderr)
     r = run(script, "opencode", logs["a loop line quoted inside report text"])
     check("leg-log-check: a loop line quoted in prose is not a log line",
           "tool-loop" not in r.stderr, r.stderr)
@@ -17248,6 +17487,7 @@ def sections():
         ("common", _titled(("scripts/_common.py and scripts/lib.sh", _in_tmp(test_common)))),
         ("leg-cmd", _titled((None, test_leg_cmd), (None, test_leg_cmd_refusal_fails_when_run),
                             (None, test_leg_cmd_windows_cmd_shim), (None, test_leg_cmd_windows_argv_limit),
+                            (None, test_checkout_config_guard), (None, test_checkout_config_cases), (None, test_checkout_config_regressions), (None, test_documented_launch_guards),
                             (None, test_triage_bash_on_windows),
                             (None, test_leg_timeout))),
         ("lockdown", _titled(("check-opencode-lockdown.py and leg-cmd.sh --help", _in_tmp(test_opencode_lockdown)))),

@@ -123,9 +123,12 @@ Use a fresh thread for a new task. Resolve the companion per the runtime
 file, then:
 
 ```bash
-cd "$WORKTREE" && node "$SCRIPT" task \
+DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
+JOB=   # a refused launch must not leave an earlier job's id behind
+cd "$WORKTREE" && python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" codex "$PWD" && \
+node "$SCRIPT" task \
   --background --write --fresh --model <model> --effort high --prompt-file "$TASK_FILE" \
-  > "$RUN_DIR/launch.log" 2>&1
+  > "$RUN_DIR/launch.log" 2>&1 &&
 JOB=$(grep -o 'task-[a-z0-9-]*' "$RUN_DIR/launch.log" | head -1)   # the id the waiter below takes
 ```
 

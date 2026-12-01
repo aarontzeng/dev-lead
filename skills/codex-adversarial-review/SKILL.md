@@ -97,13 +97,15 @@ eval "$("$DEV_LEAD/scripts/leg-cmd.sh" codex review --model <model> --effort <ti
 ```
 
 What the script emits, spelled out (for a lead without it): an `export
-RUN_DIR=…`, a guard that the brief exists and is not empty, then the builder
-and the run chained with `&&`. Nothing else -- the checks under it are the
+RUN_DIR=…`, guards for the brief and checkout configuration, then the builder
+and the run chained with `&&`. The checks under it are the
 lead's, before and after.
 
 ```bash
+DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 # export RUN_DIR=<the --run-dir, made absolute>   -- emitted first, on its own line
 test -n "$RUN_DIR" && test -s "$RUN_DIR/prompt.md" || { echo 'leg-cmd: RUN_DIR unset, or brief empty/missing:' "$RUN_DIR/prompt.md" >&2; false; } &&
+python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" "codex" "$REVIEW_TARGET_DIR" && \
 python3 "$DEV_LEAD/scripts/review-prompt.py" --adapter codex --base "$BASE" --target "$REVIEW_TARGET_DIR" \
   < "$RUN_DIR/prompt.md" > "$RUN_DIR/framed-prompt.md" && \
 codex exec -C "$REVIEW_TARGET_DIR" -s read-only -m "$MODEL" -c "model_reasoning_effort=$TIER" \
@@ -156,6 +158,7 @@ value and report it; do not assert one.
 Resolve the newest installed plugin without hardcoding a home or version:
 
 ```bash
+DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 REVIEW_WORKTREE=/absolute/path/to/target-worktree
 SCRIPT=$(ls -d "$HOME"/.claude/plugins/cache/openai-codex/codex/*/scripts/codex-companion.mjs \
   2>/dev/null | sort -V | tail -1)
@@ -163,6 +166,7 @@ SCRIPT=$(ls -d "$HOME"/.claude/plugins/cache/openai-codex/codex/*/scripts/codex-
 
 cd "$REVIEW_WORKTREE" && \
   [ "$(git rev-parse HEAD)" = "$REVIEW_HEAD" ] && \
+  python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" "codex" "$PWD" && \
   node "$SCRIPT" adversarial-review \
     --background --base "$BASE" --scope branch --model <model> "$FOCUS"
 ```

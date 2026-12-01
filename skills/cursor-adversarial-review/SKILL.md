@@ -54,6 +54,7 @@ git diff --stat "$BASE" "$REVIEW_HEAD"  # file list must match the change under 
 ```
 
 ```bash
+DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cursor-review.XXXXXX")
 # Write the focus prompt to "$RUN_DIR/prompt.md" in its own FOREGROUND step,
 # with the pinned unified diff (BASE → REVIEW_HEAD) embedded in a fence.
@@ -62,6 +63,7 @@ RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/cursor-review.XXXXXX")
 
 cd "$REVIEW_TARGET_DIR" && \
   [ "$(git rev-parse HEAD)" = "$REVIEW_HEAD" ] && \
+  python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" cursor "$PWD" && \
   cursor-agent -p --mode ask --trust \
     --model '<family-pinned-model>' \
     --output-format json \

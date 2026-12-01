@@ -19,7 +19,11 @@ spend paid quota.
   own work with itself.
 - **Re-confirm the catalogue with `opencode models` rather than trusting any
   list.** Measured: models appear and disappear; a model you never probe is
-  a retry target you do not have when the ones you know are down.
+  a retry target you do not have when the ones you know are down. Run it (and
+  every other `opencode` listing or debug command) from an EMPTY directory
+  outside any checkout: started inside one, `opencode models` and `opencode
+  debug agents` load its `.opencode` plugins and start its `opencode.json` MCP
+  commands (probed 2026-12-01, 2.1.4, harmless markers).
 - Vendor-keyed models (e.g. `google/*`) also appear in the catalogue — they
   bill the user's own API key. They are NOT the free pool; do not spend them
   without asking.
@@ -299,7 +303,9 @@ see the carve-out above; it needs the key but not spend.)
 ## Headless invocation — the prompt goes on STDIN, never in argv
 
 ```bash
-cd "$TARGET" && opencode run --print-logs --log-level info \
+DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
+cd "$TARGET" && python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" opencode "$PWD" && \
+opencode run --print-logs --log-level info \
   -m 'opencode/<model>#<effort>' \
   < "$RUN_DIR/prompt.md" > "$RUN_DIR/out.log" 2>&1
 ```
@@ -363,10 +369,13 @@ under 10 s even while argv-launched runs beside it are wedged.
   and session. The log alone cannot prove the
   cap ended it: check your wrapper's exit code (124) and read the log after
   that line for a provider error, quota or refusal (resuming will not help then).
-  If it was the cap, from the same frozen target (lock-down
-  `opencode.json` still in place), `opencode run -s <id> -m <same model>` with
-  "Your time is up: read nothing more; write your report now and mark what you
-  did not reach NOT REACHED" on stdin returns what it had read (probed
+  If it was the cap, run this from the same frozen target (lock-down
+  `opencode.json` still in place); the message goes to `opencode run`, after
+  the checkout guard has passed:
+  `python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" opencode . && echo
+  'Your time is up: read nothing more; write your report now and mark what you
+  did not reach NOT REACHED' | opencode run -s <id> -m <same model> >
+  resume.log 2>&1`. It returns what it had read (probed
   2026-10-21: two files reported, four NOT REACHED, one step). Capture the
   resume as `> resume.log 2>&1` and check that file: the report text goes to
   stdout and the `--print-logs` lines to stderr, so a check of the stderr
@@ -812,3 +821,7 @@ braces. State destructive-adjacent rules in the task prompt anyway.
 - `opencode debug config` (from the target dir) prints the resolved config;
   `opencode debug agent <name>` prints the merged rule array in evaluation
   order — the fastest way to verify what will govern before spending a run.
+  Both read the target's own configuration, so never run them there without the
+  checkout guard in front: `python3 -I
+  "$DEV_LEAD/scripts/check-checkout-config.py" opencode . && opencode debug
+  config`, and the same prefix before `opencode debug agent <name>`.

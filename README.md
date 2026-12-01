@@ -23,6 +23,22 @@ different set of blind spots.
 
 ---
 
+Checkout configuration guard: at execution time, `leg-cmd.sh` checks the
+directory the CLI runs in (`--target` where the command hands it over or changes
+into it, otherwise the caller's current directory; `--add-dir` directories are
+not checked) and every parent up to the filesystem root, skipping the user's home
+directory itself. Cursor checks `.cursor/hooks.json` and Claude
+settings files with hooks; Codex checks `.codex/`; OpenCode checks `.opencode/`,
+`opencode.jsonc`, and `opencode.json`. Empty directory trees are allowed, but
+files and symlinks in the config directories are refused. OpenCode JSON must be
+regular, at most 1 MiB, contain no `{env:` or `{file:` substitution, and contain
+only `$schema` and `permission` as top-level keys. Cursor settings must be
+regular, at most 1 MiB, parseable JSON without a `hooks` key. This is not a
+general sandbox. For a trusted checkout, render again with
+`--allow-checkout-config` to omit this check. OpenCode review's separate lockdown
+check still applies. Claude review uses `--setting-sources user`; agy and grok
+legs have no checkout check (agy was not probed).
+
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"fontFamily": "ui-sans-serif, system-ui, sans-serif", "fontSize": "16px", "primaryTextColor": "#1f2937", "lineColor": "#64748b", "clusterBkg": "#f8fafc", "clusterBorder": "#cbd5e1"}, "flowchart": {"nodeSpacing": 40, "rankSpacing": 60, "padding": 12}}}%%
 flowchart TB

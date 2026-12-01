@@ -49,8 +49,10 @@ prove what happened either way.
 ## Launch
 
 ```bash
+DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 # Write the task prompt to "$RUN_DIR/task.md" in its own FOREGROUND step.
 cd "$WORKTREE" && \
+  python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" cursor "$PWD" && \
   cursor-agent -p --trust \
     --model '<family-pinned-model>' \
     --output-format json \
