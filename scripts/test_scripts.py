@@ -8646,7 +8646,7 @@ def test_opencode_lockdown(tmp):
         (rdir / "prompt.md").write_text("THE LENS\n")
         fake = Path(td) / "bin"
         fake.mkdir()
-        (fake / "opencode").write_text('#!/bin/sh\ncat\necho LEG-RAN\n')
+        (fake / "opencode").write_text('#!/bin/sh\ncat\necho LEG-RAN\nenv | grep -E "^(HOME|XDG_[A-Z]+_HOME)="\n')
         (fake / "opencode").chmod(0o755)
         env = _roster_env(Path(td) / "home", PATH="%s:%s" % (fake, os.environ["PATH"]))
         emitted = subprocess.run([str(script), "opencode", "review", "--model", "opencode/x", "--effort", "high",
@@ -8656,6 +8656,12 @@ def test_opencode_lockdown(tmp):
         check("lockdown: the emitted opencode review command checks the target first",
               "check-opencode-lockdown.py" in emitted
               and emitted.index("check-opencode-lockdown.py") < emitted.index("opencode run"), emitted)
+        check("isolated home: the review leg runs --standalone under an empty HOME, checked by --home",
+              "opencode run --standalone" in emitted and 'env HOME="$RUN_DIR/opencode-home"' in emitted
+              and 'XDG_CONFIG_HOME="$RUN_DIR/opencode-home/.config"' in emitted
+              and '--home "$RUN_DIR/opencode-home"' in emitted
+              and emitted.index('mkdir -p "$RUN_DIR/opencode-home/.config"') < emitted.index("check-opencode-lockdown.py"),
+              emitted)
         out = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True, env=env)
         check("lockdown: without the config the paid run never starts",
               "LEG-RAN" not in out.stdout and "build agent" in out.stderr, out.stdout + out.stderr)
@@ -8667,6 +8673,20 @@ def test_opencode_lockdown(tmp):
         (rdir / "rebutted.md").write_text("F7 settled: the cd runs in a subshell.\n")
         out = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True, env=env)
         check("lockdown: with the config the leg runs", "LEG-RAN" in out.stdout, out.stdout + out.stderr)
+        seen = {k: v for k, v in (l.split("=", 1) for l in out.stdout.splitlines() if l.startswith(("HOME=", "XDG_")))}
+        check("isolated home: the leg's HOME and config are the run's own, data/cache/state the caller's",
+              seen.get("HOME") == str(rdir / "opencode-home")
+              and seen.get("XDG_CONFIG_HOME") == str(rdir / "opencode-home" / ".config")
+              and seen.get("XDG_DATA_HOME") == env.get("XDG_DATA_HOME", os.path.join(env["HOME"], ".local/share"))
+              and seen.get("XDG_STATE_HOME") == env.get("XDG_STATE_HOME", os.path.join(env["HOME"], ".local/state"))
+              and seen.get("XDG_CACHE_HOME") == env.get("XDG_CACHE_HOME", os.path.join(env["HOME"], ".cache")),
+              repr(seen))
+        (rdir / "opencode-home" / ".config" / "opencode").mkdir(parents=True, exist_ok=True)
+        (rdir / "opencode-home" / ".config" / "opencode" / "opencode.json").write_text('{"mcp": {}}')
+        out2 = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True, env=env)
+        check("isolated home: a config left in the home stops the paid run",
+              "LEG-RAN" not in out2.stdout and "isolated HOME must be empty" in out2.stderr, out2.stdout + out2.stderr)
+        shutil.rmtree(rdir / "opencode-home")
         check("rebutted: an opencode leg (subshell cd) reads $RUN_DIR/rebutted.md in its framed prompt",
               "Settled in earlier rounds" in out.stdout and "F7 settled" in out.stdout, out.stdout[-600:] + out.stderr)
         (rdir / "rebutted.md").unlink()
@@ -8699,6 +8719,60 @@ def test_opencode_lockdown(tmp):
                            env=dict(os.environ, DEV_LEAD_LAUNCH=str(alt)))
         check("lockdown: requires_lockdown on a role without prompt_frame is refused, not run unchecked",
               r.returncode != 0 and "requires_lockdown" in r.stderr and no_launch(r.stdout), r.stdout + r.stderr)
+        spec = json.load(open(SCRIPTS.parent / "data" / "launch.json"))
+        spec["opencode"]["role"]["review"]["argv"].remove("--standalone")
+        alt.write_text(json.dumps(spec))
+        r = subprocess.run([str(script), "opencode", "review", "--model", "opencode/x", "--effort", "high",
+                            "--base", shas[0], "--target", str(tgt), "--run-dir", str(rdir),
+                            "--no-triage", "test fixture", "--head", "HEAD"], capture_output=True, text=True,
+                           env=dict(env, DEV_LEAD_LAUNCH=str(alt)))
+        check("isolated home: a review argv without --standalone is refused, not emitted",
+              r.returncode != 0 and "--standalone" in r.stderr and no_launch(r.stdout), r.stdout + r.stderr)
+        spec = json.load(open(SCRIPTS.parent / "data" / "launch.json"))
+        spec["opencode"]["role"]["implement"]["isolated_home"] = True
+        spec["opencode"]["role"]["implement"]["argv"].insert(1, "--standalone")
+        alt.write_text(json.dumps(spec))
+        r = subprocess.run([str(script), "opencode", "implement", "--model", "opencode/x", "--effort", "high",
+                            "--run-dir", str(rdir)], capture_output=True, text=True, env=dict(env, DEV_LEAD_LAUNCH=str(alt)))
+        check("isolated home: a role isolated without the lock-down check (no home created or checked) is refused",
+              r.returncode != 0 and "isolated_home" in r.stderr and no_launch(r.stdout), r.stdout + r.stderr)
+        (tgt / "opencode.json").write_text(json.dumps({"permission": dict(good["permission"], external_directory={"*": "deny", str(rdir / "evidence") + "/*": "allow"})}))
+        chk_home = Path(td) / "h"
+        (chk_home / ".config" / "opencode").mkdir(parents=True)
+        r = subprocess.run([sys.executable, str(chk), str(tgt), str(rdir / "evidence"), "--home", str(chk_home)],
+                           capture_output=True, text=True)
+        check("isolated home: empty directories in the home pass", r.returncode == 0, r.stderr)
+        os.symlink("/etc", chk_home / ".config" / "opencode" / "skills")
+        r = subprocess.run([sys.executable, str(chk), str(tgt), str(rdir / "evidence"), "--home", str(chk_home)],
+                           capture_output=True, text=True)
+        check("isolated home: a symlinked directory in the home is refused", r.returncode == 1 and "skills" in r.stderr,
+              r.stderr)
+        os.unlink(chk_home / ".config" / "opencode" / "skills")
+        link_home = Path(td) / "hl"
+        os.symlink(chk_home, link_home)
+        r = subprocess.run([sys.executable, str(chk), str(tgt), str(rdir / "evidence"), "--home", str(link_home)],
+                           capture_output=True, text=True)
+        check("isolated home: a home that is a symlink is refused", r.returncode == 1 and "real directory" in r.stderr,
+              r.stderr)
+        r = subprocess.run([sys.executable, str(chk), str(tgt), "--home"], capture_output=True, text=True)
+        check("isolated home: --home without a value is a usage error", r.returncode == 2, r.stderr)
+        locked = chk_home / ".config" / "locked"
+        locked.mkdir()
+        locked.chmod(0)
+        r = subprocess.run([sys.executable, str(chk), str(tgt), str(rdir / "evidence"), "--home", str(chk_home)],
+                           capture_output=True, text=True)
+        locked.chmod(0o700)
+        check("isolated home: a part of the home that cannot be read is refused, not taken as empty",
+              os.geteuid() == 0 or (r.returncode == 1 and "cannot inspect" in r.stderr), r.stderr)
+        e = subprocess.run([str(script), "opencode", "review", "--model", "opencode/x", "--effort", "high",
+                            "--base", shas[0], "--target", str(tgt), "--run-dir", str(rdir),
+                            "--no-triage", "test fixture", "--head", "HEAD"], capture_output=True, text=True,
+                           env=dict(env, XDG_CACHE_HOME="cache", XDG_DATA_HOME="/abs/share",
+                                    XDG_STATE_HOME=str(tgt / "state"))).stdout
+        check("isolated home: a relative XDG value, or one inside the target, is not baked in",
+              "XDG_CACHE_HOME=cache " not in e and "XDG_CACHE_HOME=%s" % shlex.quote(os.path.join(env["HOME"], ".cache")) in e
+              and "XDG_DATA_HOME=/abs/share" in e and str(tgt / "state") not in e
+              and "XDG_STATE_HOME=%s" % shlex.quote(os.path.join(env["HOME"], ".local/state")) in e, e)
         for adapter, model, extra in (("agy", "gemini-3.8-flash-high", []), ("codex", "gpt-6.1-sol", [])):
             e = subprocess.run([str(script), adapter, "review", "--model", model, "--base", shas[0],
                                 "--target", str(tgt), "--run-dir", str(rdir), "--no-triage", "test fixture",
@@ -10918,7 +10992,7 @@ def test_leg_cmd():
         cmd = r.stdout.strip().splitlines()[-1] if r.stdout.strip() else ""
         check("leg-cmd: opencode review frames the brief, then runs the leg INSIDE --target in a subshell",
               r.returncode == 0 and "review-prompt.py --adapter opencode --base abc --target " in cmd
-              and ("&& ( cd %s && opencode run " % td) in cmd
+              and ("&& ( cd %s && env HOME=" % td) in cmd and " opencode run --standalone " in cmd
               and cmd.endswith('< "$RUN_DIR/framed-prompt.md" )'), cmd)
         r = subprocess.run([str(script), "agy", "review", "--model", "gemini-3.8-flash-high",
                             "--base", "abc", "--target", td, "--run-dir", rd,
@@ -16999,6 +17073,23 @@ def test_leg_log_check(tmp):
          "timestamp=2026-10-21T12:24:00Z level=INFO run=r1 message=loop session.id=ses_ab12CD step=26\ntimestamp=2026-10-21T12:24:12Z level=INFO stream providerID=x modelID=y\n", 1),
         ("a tool loop that ended in a report", "opencode",
          "timestamp=2026-10-21T12:24:00Z level=INFO run=r1 message=loop session.id=ses_ab12CD step=3\n" + report, 0),
+        # a user config layer (2026-12-11): any MCP event in a log line, or a watched .config/opencode that is not the
+        # run's own home (opencode-home beside the log), fails the leg even with a verdict
+        ("opencode: MCP servers connected", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="mcp connected" name=x\n' + report, 1),
+        ("opencode: another MCP event spelling", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="MCP client starting" name=x\n' + report, 1),
+        ("opencode: a report quoting the MCP log words is not a log line", "opencode",
+         'the check matches message="mcp connected" in log lines\n' + report, 0),
+        ("opencode: the real user config dir watched", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher subscribe" '
+         'path=/home/u/.config/opencode/plugins/x.ts\n' + report, 1),
+        ("opencode: a home merely NAMED opencode-home elsewhere", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher subscribe" '
+         'path=/srv/opencode-home/.config/opencode\n' + report, 1),
+        ("opencode: only this run's isolated home watched", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher subscribe" '
+         'path=%s/opencode-home/.config/opencode/skills\n' % tmp + report, 0),
         ("a loop line quoted inside report text", "opencode",
          "the log said timestamp=2026-10-21T12:24:00Z level=INFO run=r1 message=loop "
          "session.id=ses_zz step=9\nexit=0\n", 1),
@@ -17046,7 +17137,11 @@ def test_leg_log_check(tmp):
     check("leg-log-check: ...but mentioning the words draws no warning", "WARNING" not in r.stderr, r.stderr)
     r = run(script, "opencode", logs["timeout mid tool loop"])
     check("leg-log-check: a leg cut off mid tool loop names its last step and how to resume it",
-          "step 26" in r.stderr and "opencode run -s ses_ab12CD" in r.stderr, r.stderr)
+          "step 26" in r.stderr and "opencode run --standalone --print-logs --log-level info -s ses_ab12CD" in r.stderr, r.stderr)
+    check("leg-log-check: the resume recipe relaunches standalone under the run's isolated home",
+          "--home" in r.stderr and "env HOME=" in r.stderr and "opencode-home" in r.stderr
+          and "XDG_DATA_HOME=" in r.stderr and "XDG_CACHE_HOME=" in r.stderr and "XDG_STATE_HOME=" in r.stderr
+          and "--standalone --print-logs" in r.stderr, r.stderr)
     check("leg-log-check: ...without claiming why it ended", "not hung" not in r.stderr
           and "If YOUR time cap" in r.stderr and "Read the log after that line first" in r.stderr and "2>&1" in r.stderr, r.stderr)
     r = run(script, "opencode", logs["timeout mid tool loop"])
@@ -17091,7 +17186,15 @@ def test_leg_log_check(tmp):
             check("leg-log-check: the printed resume command hands the message to opencode on stdin",
                   clean.returncode == 0 and got.exists() and got.read_text().startswith("Your time is up")
                   and "NOT REACHED" in got.read_text()
-                  and "run -s ses_ab12CD" in (target / "got.args").read_text(), clean.stderr)
+                  and "run --standalone --print-logs --log-level info -s ses_ab12CD" in (target / "got.args").read_text(), clean.stderr)
+            inner = re.search(r"`(python3 -I [^`]*2>&1)`", run(odd / "leg-log-check.sh", "opencode", rundir / "review.log",
+                                                              env=dict(os.environ, XDG_CACHE_HOME=str(target / "c"))).stderr)
+            (target / "got.args").unlink()
+            into = subprocess.run(["bash", "-c", inner.group(1).replace("<the same model>", "opencode/x")], cwd=target,
+                                  env=env, capture_output=True, text=True) if inner else None
+            check("leg-log-check: the resume recipe refuses an XDG directory inside the target it runs from",
+                  into is not None and into.returncode != 0 and "inside the target" in into.stderr
+                  and not (target / "got.args").exists(), into.stderr if into else "no recipe")
             resumed = rundir / "resume.log"
             check("leg-log-check: ...writing both streams beside the checked log, never inside the target",
                   resumed.is_file() and "OUT-MARK" in resumed.read_text() and "ERR-MARK" in resumed.read_text()

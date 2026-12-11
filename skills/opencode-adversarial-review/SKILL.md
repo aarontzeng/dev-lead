@@ -250,23 +250,44 @@ DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lea
             --base "$BASE" --target "$REVIEW_TARGET_DIR" --run-dir "$RUN_DIR")" > "$RUN_DIR/review.log" 2>&1
 ```
 
-What it runs, spelled out (for a lead without the script): the lock-down check,
-the builder, then the leg inside the frozen target, in a subshell so your own cwd
-is kept:
+What it runs, spelled out (for a lead without the script): the lock-down check
+(with the isolated home), the builder, then the leg inside the frozen target, in a
+subshell so your own cwd is kept, `--standalone` under an empty HOME:
 
 ```bash
 DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 { python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" opencode "$REVIEW_TARGET_DIR" && \
-  python3 "$DEV_LEAD/scripts/check-opencode-lockdown.py" "$REVIEW_TARGET_DIR" "$RUN_DIR/evidence" && \
+  mkdir -p "$RUN_DIR/opencode-home/.config" && \
+  python3 "$DEV_LEAD/scripts/check-opencode-lockdown.py" "$REVIEW_TARGET_DIR" "$RUN_DIR/evidence" \
+    --home "$RUN_DIR/opencode-home" && \
   python3 "$DEV_LEAD/scripts/review-prompt.py" --adapter opencode --base "$BASE" \
     --target "$REVIEW_TARGET_DIR" --evidence "$RUN_DIR/evidence" < "$RUN_DIR/prompt.md" > "$RUN_DIR/framed-prompt.md" && \
-  ( cd "$REVIEW_TARGET_DIR" && opencode run --print-logs --log-level info \
+  ( cd "$REVIEW_TARGET_DIR" && env HOME="$RUN_DIR/opencode-home" \
+      XDG_CONFIG_HOME="$RUN_DIR/opencode-home/.config" XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" \
+      XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}" XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}" \
+      opencode run --standalone --print-logs --log-level info \
       -m 'opencode/<free-model>#<effort>' \
       < "$RUN_DIR/framed-prompt.md" ); } > "$RUN_DIR/review.log" 2>&1
 ```
 
+**Why `--standalone` and the empty HOME** (2026-12-11, three hosts): without
+`--standalone`, `opencode run` attaches to the shared background service
+(`opencode serve --service`), and that service's config is the user's
+(`~/.config/opencode`): MCP servers connect with their credentials, user plugins
+and skills load, whatever the leg's own environment says -- setting
+XDG_CONFIG_HOME alone changes nothing. The lock-down's wildcard deny still hides
+those tools from the model, but the servers ran. Standalone under an empty HOME
+loads none of it (the XDG data, cache and state directories stay yours: auth and the model cache).
+[`leg-log-check.sh opencode`](../../scripts/leg-log-check.sh) fails a log line whose message begins with `mcp`, or a
+watched `.config/opencode` that is not the run's own `opencode-home` -- a backstop, not a proof: a user layer
+under a custom XDG_CONFIG_HOME, or a path with a space, is not recognised. Not covered: anything else on the host that uses
+the shared service -- the SITL-bench gerrit-patrol attaches to it, and is the
+owner's scheduled tool, left as it is.
+
 `$RUN_DIR` must be absolute (leg-cmd exports it that way) and outside the
-target; the lock-down `opencode.json` must already be in the target.
+target; the lock-down `opencode.json` must already be in the target. Your XDG data, cache and state values must be absolute and
+outside the target (a relative one resolves inside it, where the leg runs);
+leg-cmd.sh falls back to the HOME defaults for both, this hand recipe does not.
 
 - **The `#<effort>` suffix on `-m` is the effort knob** (opencode 2; v1 had
   `--variant`, which v2 rejects) — this family's `--effort`. Pass it

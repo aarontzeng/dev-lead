@@ -364,6 +364,33 @@ if r.get("prompt_frame") and r["prompt_delivery"] == "argv":
     argv = [Owned('"$(cat "$RUN_DIR/framed-prompt.md")"') if (isinstance(t, Owned) and t == BRIEF_ARG) else t for t in argv]
 cli = r.get("cli", spec["cli"])
 cmd = cli + " " + " ".join(_emit(t) for t in argv)
+if r.get("isolated_home"):
+    # opencode review (launch.json gotchas, 2026-12-11): a run that attaches to the shared background service takes
+    # the user's config -- MCP servers with their credentials, plugins, skills -- whatever its own environment says.
+    # --standalone starts a private server, and HOME / XDG_CONFIG_HOME on an empty directory give it no user layer;
+    # data, cache and state stay the caller's so auth and the model cache still work. The check before the run
+    # (check-opencode-lockdown.py --home) refuses a home that holds anything.
+    if not (r.get("requires_lockdown") and r.get("prompt_frame")):
+        sys.exit("leg-cmd: %s %s is isolated_home without the lock-down check that creates and checks the home "
+                 "(requires_lockdown with prompt_frame; data/launch.json)" % (a, role))
+    if "--standalone" not in r["argv"]:
+        sys.exit("leg-cmd: %s %s must run --standalone (data/launch.json): attached to the background service it "
+                 "takes the user's config, MCP servers included" % (a, role))
+    _home = os.path.expanduser("~")
+    # an absolute value outside the target only: a relative one would resolve inside the frozen target, where the leg
+    # runs, and so would one that points into it (auth read from, and cache written into, the tree under review); the
+    # XDG spec ignores relative values too. Anything else falls back to the default under HOME.
+    _tgt = os.path.realpath(os.environ.get("TARGET") or "/nonexistent-target") + os.sep
+
+    def _xdg(v, d):
+        val = os.environ.get(v) or ""
+        if os.path.isabs(val) and not (os.path.realpath(val) + os.sep).startswith(_tgt):
+            return val
+        return os.path.join(_home, d)
+    _real = {v: _xdg(v, d) for v, d in
+             (("XDG_DATA_HOME", ".local/share"), ("XDG_CACHE_HOME", ".cache"), ("XDG_STATE_HOME", ".local/state"))}
+    cmd = ('env HOME="$RUN_DIR/opencode-home" XDG_CONFIG_HOME="$RUN_DIR/opencode-home/.config" '
+           + " ".join("%s=%s" % (v, shlex.quote(p)) for v, p in _real.items()) + " " + cmd)
 # Windows: a CLI installed as a .cmd/.bat shim runs through cmd.exe, which ends an argument at its
 # first newline -- an argv-delivered prompt reached cursor as one line and the run billed like a full
 # leg (a peer, 2026-10-31: 33k in / 4k out for a non-review). The .ps1 shim beside it, run by pwsh,
@@ -502,9 +529,12 @@ if frame:
         # opencode's read-only boundary is a file in the target, not a mode; a launch
         # without it runs as the build agent (edit and bash open). Checked when the
         # command RUNS, in the tree the leg will use, and a failure stops the paid run.
-        cmd = "python3 %s %s && %s" % (
+        cmd = "python3 %s %s%s && %s" % (
             shlex.quote(os.path.join(os.environ["HERE"], "check-opencode-lockdown.py")),
-            shlex.quote(os.environ.get("TARGET", "")) + (' "$RUN_DIR/evidence"' if r.get("prompt_evidence") else ""), cmd)
+            shlex.quote(os.environ.get("TARGET", "")) + (' "$RUN_DIR/evidence"' if r.get("prompt_evidence") else ""),
+            ' --home "$RUN_DIR/opencode-home"' if r.get("isolated_home") else "", cmd)
+        if r.get("isolated_home"):
+            cmd = 'mkdir -p "$RUN_DIR/opencode-home/.config" && ' + cmd
 elif r["prompt_delivery"] == "stdin":
     cmd += ' < %s' % BRIEF
 

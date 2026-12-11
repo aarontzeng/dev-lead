@@ -6,7 +6,7 @@ one part of the boundary, and without it `opencode run` starts as the build agen
 with edit and bash open. leg-cmd.sh puts this check at the head of the
 emitted command, so it runs against the tree the leg will really use.
 
-    check-opencode-lockdown.py <target-dir> [evidence-dir]
+    check-opencode-lockdown.py <target-dir> [evidence-dir] [--home <dir>]
 
 This is an ALLOW-list of the one shape the review skill documents, not a list of
 known ways to reopen a door: opencode keeps the LAST matching rule, merges later
@@ -30,8 +30,15 @@ same permissions, so a deny-list is never finished. Exit 0 only when ALL hold:
   - no opencode.jsonc, no .opencode entry in the target, and no OPENCODE_CONFIG*
     or OPENCODE_DISABLE* variable in the environment (sources merged after, or
     switches that drop, this file).
-Known limit: user, parent, agent and managed config are not checked; merged
-rules may override this file, including earlier specific keys kept after '*'.
+With --home (leg-cmd passes it for every review leg since 0.6.144): <dir> is the
+HOME the leg will run under, `opencode run --standalone` with XDG_CONFIG_HOME
+inside it, so no user config layer (MCP servers, plugins, skills) is loaded. It
+must be a real directory (not a symlink) holding no file and no symlink at any
+depth; empty directories opencode leaves behind are fine.
+Known limit: without --home, user, parent, agent and managed config are not
+checked; merged rules may override this file, including earlier specific keys
+kept after '*'. Even with it, the launcher -- not this check -- is what runs the
+leg standalone under that home; leg-log-check.sh checks the log afterwards.
 Exit 1 with the reason otherwise.
 """
 import json
@@ -171,11 +178,36 @@ def _problem(target, evidence, target_real, walk_error):
     return None
 
 
+def home_problem(home):
+    """The isolated HOME of an opencode review leg: a real directory with nothing in it but empty directories."""
+    if os.path.islink(home) or not os.path.isdir(home):
+        return "%s: the isolated HOME must be a real directory" % home
+    errors = []
+    for root, dirs, files in os.walk(home, followlinks=False, onerror=errors.append):
+        for name in files + [d for d in dirs if os.path.islink(os.path.join(root, d))]:
+            return ("%s: the isolated HOME must be empty, it holds %s -- a config, plugin or skill there is loaded "
+                    "as the user's" % (home, os.path.relpath(os.path.join(root, name), home)))
+    if errors:                 # fail closed, like the target walk: a part that cannot be read is not known empty
+        return "%s: cannot inspect the isolated HOME: %s" % (home, errors[0])
+    return None
+
+
 def main(argv):
-    if len(argv) not in (2, 3):
-        print("usage: check-opencode-lockdown.py <target-dir> [evidence-dir]", file=sys.stderr)
+    args = list(argv[1:])
+    home = None
+    if "--home" in args:
+        i = args.index("--home")
+        if i + 1 >= len(args):
+            print("usage: check-opencode-lockdown.py <target-dir> [evidence-dir] [--home <dir>]", file=sys.stderr)
+            return 2
+        home = args[i + 1]
+        del args[i:i + 2]
+    if len(args) not in (1, 2):
+        print("usage: check-opencode-lockdown.py <target-dir> [evidence-dir] [--home <dir>]", file=sys.stderr)
         return 2
-    why = problem(argv[1], argv[2] if len(argv) == 3 else None)
+    why = problem(args[0], args[1] if len(args) == 2 else None)
+    if not why and home is not None:
+        why = home_problem(home)
     if why:
         print("check-opencode-lockdown: %s\n  without it the leg runs as the build agent with tools potentially open; "
               "write the lock-down config first: %s" % (why, TEMPLATE), file=sys.stderr)

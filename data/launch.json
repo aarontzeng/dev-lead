@@ -305,6 +305,7 @@
       "review": {
         "argv": [
           "run",
+          "--standalone",
           "--print-logs",
           "--log-level",
           "info",
@@ -315,7 +316,8 @@
         "verified": "2026-09-08 probed live; framed since 0.6.30 (equivalence test 2026-09-24, opencode-runtime.md)",
         "prompt_frame": "review-prompt.py",
         "prompt_evidence": true,
-        "requires_lockdown": true
+        "requires_lockdown": true,
+        "isolated_home": true
       },
       "implement": {
         "argv": [
@@ -350,6 +352,7 @@
     },
     "not_flags": [],
     "gotchas": [
+      "Review legs run `opencode run --standalone` with HOME and XDG_CONFIG_HOME pointed at an empty `$RUN_DIR/opencode-home` (XDG data, cache and state stay the caller's, for auth and the model cache). Measured 2026-12-11 on 2.1.4, three hosts: without --standalone, `run` and `debug` attach to the shared background `opencode serve --service`, whose config is the user's (~/.config/opencode: mem0/redmine MCP servers connected, user plugins and skills loaded), whatever the child's environment says; XDG_CONFIG_HOME alone changes nothing. The lock-down's wildcard deny hid those tools at run time, but the servers were started with their credentials. With both: no user config path watched, no `mcp connected`, and the call still answers. scripts/leg-log-check.sh fails an opencode log that shows either. `debug config` has no --standalone on 2.1.4, so it cannot be the check there. The opencode gerrit-patrol on the SITL-bench host also attaches to the shared service: it is the owner's scheduled tool and is not changed by this launcher. The implement role is left attached on purpose: an implement leg runs as the build agent with its tools open anyway, and isolating it is a separate decision.",
       "opencode 2 (probed 2.1.4, 2026-10-25): the effort is a `#<variant>` suffix on the model id, which this launcher builds as `-m {MODEL}#{EFFORT}`; `--variant` is rejected and `--log-level` is lowercase. The former lock-down denied shell and external reads on 2.1.4 but left other tools open; the current config starts with a wildcard deny. opencode 1 hosts need the old spelling instead: `--log-level INFO` and `-m {MODEL} --variant {EFFORT}`.",
       "The review brief is the LENS: review-prompt.py wraps it in the opencode framing (skills/opencode-adversarial-review/references/adversarial-framing.md). --base and --target are required, and the emitted command runs the leg INSIDE --target, in a subshell -- the lock-down opencode.json must already be there; the emitted command checks it first (check-opencode-lockdown.py) and requires the ordered wildcard deny, restricted read rules and deny-by-default bash and external_directory rules; it cannot verify merged external config.",
       "`-m` needs a PROVIDER-QUALIFIED id -- ANY provider: `opencode/<model>` for the native pool, `openrouter/<vendor>/<model>` or `google/<model>` for the others this CLI serves. Never prepend `opencode/` to an id that already names a provider. A bare model name is accepted by the CLI and then fails server-side with `UnknownError: Unexpected server error`, step=0, nothing read, exit 1 -- it reads exactly like a provider outage. Measured 2026-09-14: the identical model works with no `-m` at all (it is the default) and with `-m opencode/<model>`, and fails every time with `-m <model>`.",

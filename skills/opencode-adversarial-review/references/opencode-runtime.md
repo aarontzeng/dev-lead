@@ -307,11 +307,26 @@ see the carve-out above; it needs the key but not spend.)
 # the lock-down check below refuses its write permissions.
 DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
 cd "$TARGET" && python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" opencode "$PWD" && \
-python3 -I "$DEV_LEAD/scripts/check-opencode-lockdown.py" "$PWD" "$RUN_DIR/evidence" && \
-opencode run --print-logs --log-level info \
+mkdir -p "$RUN_DIR/opencode-home/.config" && \
+python3 -I "$DEV_LEAD/scripts/check-opencode-lockdown.py" "$PWD" "$RUN_DIR/evidence" --home "$RUN_DIR/opencode-home" && \
+env HOME="$RUN_DIR/opencode-home" XDG_CONFIG_HOME="$RUN_DIR/opencode-home/.config" \
+  XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}" XDG_CACHE_HOME="${XDG_CACHE_HOME:-$HOME/.cache}" XDG_STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}" \
+opencode run --standalone --print-logs --log-level info \
   -m 'opencode/<model>#<effort>' \
   < "$RUN_DIR/prompt.md" > "$RUN_DIR/out.log" 2>&1
 ```
+
+The XDG data, cache and state values must be absolute and outside the target (a
+relative one resolves inside it, where the leg runs); leg-cmd.sh falls back to
+the HOME defaults otherwise, and SKILL.md's recipe stops a relative one.
+
+`--standalone` and the empty HOME keep the shared background service's user
+config -- MCP servers, plugins, skills -- out of the leg (SKILL.md, "Why
+`--standalone` and the empty HOME"). Whether opencode still LISTS the skill tool
+to the model under `"skill": "deny"` is not established (no tool list in
+--print-logs on 2.1.4); with the empty HOME no user skill directory is watched,
+the 0.6.143 guard refuses a target that carries skills, and the runtime deny is
+the boundary either way.
 
 **This is not a style preference — argv cannot carry a real prompt.**
 Measured across models: an argv prompt beyond ~1–2 KB hangs before the

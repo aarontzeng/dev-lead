@@ -133,6 +133,26 @@ for pat in REFUSAL.get(adapter, ()):
 LOOP = re.compile(r"^timestamp=\S+ level=\w+ .*\bmessage=loop session\.id=(ses_[A-Za-z0-9]+) step=(\d+)\s*$", re.M)
 loops = list(LOOP.finditer(text)) if adapter == "opencode" else []
 
+# An opencode review leg must not have run with a user config layer: attached to the shared background service, or
+# with the real HOME, its MCP servers connect (with their credentials) and its plugins and skills load, whatever the
+# lock-down file says (2026-12-11, three hosts). --print-logs names both; leg-cmd.sh's isolated launch shows neither.
+# What it catches: a log line whose message begins with "mcp" (an isolated leg logs none), and a watched config directory named
+# `.config/opencode` that is not THIS run's home (`opencode-home` beside the log, as leg-cmd.sh lays it out). Not
+# recognised: a user layer under a custom XDG_CONFIG_HOME, a path with a space (log paths are unquoted), or an MCP event
+# logged under another message name. Fail-closed the other way: a report that quotes a whole log line of either kind
+# at the start of a line fails too (as quoted loop lines do) -- the lead reads the log and reruns or keeps it.
+if adapter == "opencode":
+    if re.search(r'^timestamp=\S+ level=\w+ .*\bmessage="?mcp\b', text, re.M | re.I):
+        fail("the leg logged MCP activity: it ran with a user config layer (the shared service or the real HOME); "
+             "its servers ran with their credentials -- rerun through leg-cmd.sh, which launches "
+             "--standalone under an empty HOME")
+    own_home = os.path.join(os.path.dirname(os.path.abspath(log)), "opencode-home") + os.sep
+    user_cfg = [m.group(1) for m in re.finditer(r'^timestamp=\S+ .*\bpath=(\S*/\.config/opencode)(?:[/\s]|$)', text, re.M)
+                if not (m.group(1) + os.sep).startswith(own_home)]
+    if user_cfg:
+        fail("the leg watched a user config directory (%s): it ran with a user config layer -- rerun through "
+             "leg-cmd.sh, which launches --standalone under an empty HOME" % user_cfg[0])
+
 hits = len(verdict.findall(text))
 if not hits:
     if refused:
@@ -140,6 +160,11 @@ if not hits:
              "outside what the leg may read; put the brief and context where it can "
              "and rerun" % refused)
     if loops:
+        # the resume runs the leg again: the same XDG data/cache/state rule as leg-cmd.sh (absolute caller values, else
+        # the HOME defaults); the recipe itself refuses one inside the target it runs from ($PWD), as leg-cmd does
+        xdg = {v: (os.environ[v] if os.path.isabs(os.environ.get(v) or "") else os.path.join(os.path.expanduser("~"), d))
+               for v, d in (("XDG_DATA_HOME", ".local/share"), ("XDG_CACHE_HOME", ".cache"),
+                            ("XDG_STATE_HOME", ".local/state"))}
         last = loops[-1]
         session, step = last.group(1), last.group(2)
         fail("no verdict; the last tool-loop line is step %s of session %s. Read the log "
@@ -147,14 +172,24 @@ if not hits:
              "will not help. If YOUR time cap ended the leg (timeout(1) exits 124) mid-read, "
              "what it read can be kept: from the "
              "SAME target directory (its opencode.json still in place) run `python3 -I "
-             "%s opencode . && python3 -I %s . %s && echo 'Your time is up: read nothing more. Write your report now "
-             "from what you have read; mark every claim you did not reach NOT REACHED.' | "
-             "opencode run -s %s -m <the same model> > %s 2>&1` (the report goes to stdout, "
+             "%s opencode . && mkdir -p %s && python3 -I %s . %s --home %s && "
+             "for d in %s; do case \"$d/\" in \"$PWD\"/*) echo \"resume: $d is inside the target\" >&2; "
+             "exit 1;; esac; done && echo 'Your time is up: read nothing more. Write your "
+             "report now from what you have read; mark every claim you did not reach NOT REACHED.' | "
+             "env HOME=%s XDG_CONFIG_HOME=%s %s opencode run --standalone --print-logs --log-level info -s %s "
+             "-m <the same model> > %s 2>&1` "
+             "(the leg's isolated HOME again: no user config layer; the report goes to stdout, "
              "--print-logs to stderr: check the file that holds BOTH) -- a partial report: its "
              "NOT REACHED claims are unreviewed. Otherwise rerun with a longer cap or a "
              "narrower brief" % (step, session, shlex.quote(os.path.join(os.environ["HERE"], "check-checkout-config.py")),
+                shlex.quote(os.path.join(os.path.dirname(os.path.abspath(log)), "opencode-home", ".config")),
                 shlex.quote(os.path.join(os.environ["HERE"], "check-opencode-lockdown.py")),
-                shlex.quote(os.path.join(os.path.dirname(os.path.abspath(log)), "evidence")), session,
+                shlex.quote(os.path.join(os.path.dirname(os.path.abspath(log)), "evidence")),
+                shlex.quote(os.path.join(os.path.dirname(os.path.abspath(log)), "opencode-home")),
+                " ".join(shlex.quote(p) for p in xdg.values()),
+                shlex.quote(os.path.join(os.path.dirname(os.path.abspath(log)), "opencode-home")),
+                shlex.quote(os.path.join(os.path.dirname(os.path.abspath(log)), "opencode-home", ".config")),
+                " ".join("%s=%s" % (v, shlex.quote(p)) for v, p in xdg.items()), session,
                 shlex.quote(os.path.join(os.path.dirname(os.path.abspath(log)), "resume.log"))))
     fail("no verdict in the output (expected /%s/) -- the leg did not deliver a "
          "review; an error or an empty run looks exactly like this" % expect)
