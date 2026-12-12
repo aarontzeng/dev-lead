@@ -825,6 +825,62 @@ def test_lint_launch():
     def fence(code):
         return "# doc\n\n```bash\n" + code + "```\n"
 
+    # 0. codex exec stdin (2026-12-12, Windows): a `codex exec` launch with no stdin redirect hangs on
+    #    "Reading additional input from stdin..." when stdin is left open; lint must refuse it, accept the
+    #    two shapes that close or feed it, and not mistake a recipe's <placeholder> for a redirect
+    def stdin_errors(body):
+        with tempfile.TemporaryDirectory() as td:
+            fake = Path(td)
+            d = fake / "skills" / "codex-implement" / "references"
+            d.mkdir(parents=True)
+            (d / "runtime.md").write_text(body, encoding="utf-8")
+            real_root, real_errors = lint.ROOT, lint.ERRORS
+            try:
+                lint.ROOT, lint.ERRORS = fake, []
+                lint._check_codex_exec_stdin()
+                return list(lint.ERRORS)
+            finally:
+                lint.ROOT, lint.ERRORS = real_root, real_errors
+
+    got = stdin_errors(fence('codex exec --sandbox workspace-write --cd "$W" -m <model> \\\n  "$(cat "$RUN_DIR/task.md")" > "$RUN_DIR/o" 2>&1\n'))
+    check("codex stdin: an argv-prompt launch with no redirect is refused (the Windows implement hang)",
+          len(got) == 1 and "no stdin redirect" in got[0], got)
+    got = stdin_errors(fence('codex exec --sandbox workspace-write --cd "$W" -m <model> \\\n  "$(cat "$RUN_DIR/task.md")" < /dev/null > "$RUN_DIR/o" 2>&1\n'))
+    check("codex stdin: `< /dev/null` closes it", got == [], got)
+    got = stdin_errors(fence('codex exec -s read-only -m <model> -c model_reasoning_effort=<effort> -- - < "$RUN_DIR/framed.md" > "$RUN_DIR/log" 2>&1\n'))
+    check("codex stdin: a prompt file on stdin feeds it", got == [], got)
+    got = stdin_errors(fence('python3 -I check.py codex "$T" && codex exec -m <model> "$(cat p.md)" 2>&1 | tee out\n'))
+    check("codex stdin: a pipeline with no redirect is refused too", len(got) == 1, got)
+    got = stdin_errors(fence('cat framed.md | codex exec -s read-only -m <model> -- -\n'))
+    check("codex stdin: a pipe into codex exec feeds it", got == [], got)
+    got = stdin_errors(fence("codex exec -s read-only -- - <<'EOF'\nthe prompt\nEOF\n"))
+    check("codex stdin: a heredoc feeds it", got == [], got)
+    got = stdin_errors(fence('codex exec -m <model> a.md < /dev/null && codex exec -m <model> "$(cat t.md)"\n'))
+    check("codex stdin: one closed launch does not excuse a second on the same line", len(got) == 1, got)
+    got = stdin_errors(fence('head -c 9 p.md < p.md & codex exec -m <model> "$(cat t.md)"\n'))
+    check("codex stdin: a redirect before a `&` does not feed the launch after it", len(got) == 1, got)
+    got = stdin_errors(fence('codex exec -m <model> "$(cat t.md)" < /dev/null > o 2>&1\n'))
+    check("codex stdin: `2>&1` is not a command separator", got == [], got)
+    got = stdin_errors(fence('codex exec -m <model> -- - < <framed-prompt>\n'))
+    check("codex stdin: a redirect from a <placeholder> feeds nothing", len(got) == 1, got)
+    got = stdin_errors(fence('# codex exec needs its stdin closed\n'))
+    check("codex stdin: a fenced comment is not a launch", got == [], got)
+    for top in ("SKILL.md",):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td) / "skills" / "codex-implement"
+            d.mkdir(parents=True)
+            (d / top).write_text(fence('codex exec -m <model> "$(cat t.md)"\n'), encoding="utf-8")
+            real_root, real_errors = lint.ROOT, lint.ERRORS
+            try:
+                lint.ROOT, lint.ERRORS = Path(td), []
+                lint._check_codex_exec_stdin()
+                got = list(lint.ERRORS)
+            finally:
+                lint.ROOT, lint.ERRORS = real_root, real_errors
+        check("codex stdin: the top-level SKILL.md of a codex skill is checked too", len(got) == 1, got)
+    got = stdin_errors("# prose\n\nUse `codex exec` with an argv prompt.\n")
+    check("codex stdin: prose that mentions codex exec is not a launch", got == [], got)
+
     # 1. the bare-command-with-indented-continuations shape, which is what every
     #    shipped launch block looks like and the shape the FIRST version missed
     got = run_against(fence('opencode run --model x \\\n  --print-logs\n'),

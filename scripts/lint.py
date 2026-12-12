@@ -1162,6 +1162,38 @@ def check_launch():
                             f"path has no effort flag -- it is parsed as prompt text")
 
 
+def _check_codex_exec_stdin():
+    """Every `codex exec` launch in a fenced block of a codex skill or reference closes or feeds its stdin.
+
+    `codex exec` with an argv prompt reads "additional input" from stdin when stdin is not a terminal, and with
+    stdin left open (a host background task, Git Bash on Windows) it prints `Reading additional input from
+    stdin...` and waits forever: measured 2026-09-07 (a review) and again on Windows (an implement run that sat
+    ~45 minutes). A redirect from a file feeds it (`-- - < framed-prompt.md`) or closes it (`< /dev/null`); a
+    launch with neither is the hang, whatever the role, whatever the platform's shell."""
+    for md in sorted((ROOT / "skills").glob("codex-*/**/*.md")):      # SKILL.md and references/ alike
+        for lineno, cmdline in _launch_commands(md, "codex"):
+            if cmdline.lstrip().startswith("#"):
+                continue                                              # a fenced comment is not a launch
+            # one logical line can chain several launches: judge each command on its own
+            #   (a single `&` backgrounds the command before it, so it separates too: `2>&1` and `&>` do not)
+            for command in re.split(r"&&|\|\||;|(?<![>&])&(?![>&\d])", cmdline):
+                stages = command.split("|")
+                for n, stage in enumerate(stages):
+                    if not re.search(r"(?:^|[\s(])codex\s+exec\b", stage):
+                        continue
+                    if n > 0:
+                        continue                                      # a pipe feeds (and ends) its stdin
+                    # a file on stdin (not a `<placeholder>` of the recipe: `-m <model>`, `< <prompt file>`), or a
+                    # heredoc / here-string / process substitution
+                    if re.search(r"(?:^|\s)\d?<(?![<(])\s*(?!\w[\w-]*>)(?!<)\S", stage) \
+                            or re.search(r"<<|<\(", stage):
+                        continue
+                    err(f"{rel(md)}:{lineno}",
+                        "`codex exec` launch with no stdin redirect: with stdin left open it prints 'Reading "
+                        "additional input from stdin...' and waits forever -- add `< /dev/null` (argv prompt) "
+                        "or feed the prompt file (`-- - < framed-prompt.md`)")
+
+
 _EFFORT_TOKEN = re.compile(r"(?:^|\s)(--effort|-e)(?:[=\s]|$)")
 _DEPTH_FLAGS = ("--effort", "-e", "--variant")
 
@@ -1911,6 +1943,10 @@ def _check_skill_rules():
 
 #: Every check main() runs, as objects -- so a test can ask whether a check is
 #: RUN, not merely whether its name appears somewhere in main()'s source.
+def check_codex_exec_stdin():
+    _check_codex_exec_stdin()
+
+
 CHECKS = (check_structure, check_frontmatter, check_manifest,
           check_version, check_version_not_published,
           check_version_moves_with_content,
@@ -1920,7 +1956,7 @@ CHECKS = (check_structure, check_frontmatter, check_manifest,
           check_frozen_target,
           check_delegate_guardrails,
           check_delegate_audit_trails,
-          check_families, check_launch, check_skill_rules)
+          check_families, check_launch, check_codex_exec_stdin, check_skill_rules)
 
 
 def main():

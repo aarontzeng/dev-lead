@@ -63,7 +63,9 @@ wrap the thing that takes the time.**
   the same session: an `agy` review launched with an inner `&` produced a
   "completed" notification in under a second, and the leg had in fact died.)
 - **`codex exec` with an argv prompt needs `< /dev/null` when backgrounded
-  (measured 2026-09-07).** Handed to a host background mechanism with stdin
+  (measured 2026-09-07; again 2026-12-12 on Windows, Git Bash: an implement run
+  sat ~45 minutes, because the implement recipe below lacked it -- lint now refuses
+  a `codex exec` launch with no stdin redirect, in any codex skill or reference).** Handed to a host background mechanism with stdin
   left open, it prints `Reading additional input from stdin...` and blocks
   there forever — the prompt is already in argv, so nothing will ever arrive.
   It looks exactly like a long-running review: the process is alive, the CPU is
@@ -303,7 +305,7 @@ codex exec --sandbox read-only --cd "$REVIEW_TARGET_DIR" -m <model> -c model_rea
 # implement leg (workspace-write) — inside the worktree the lead created
 python3 -I "$DEV_LEAD/scripts/check-checkout-config.py" codex "$WORKTREE" && \
 codex exec --sandbox workspace-write --cd "$WORKTREE" -m <model> \
-  "$(cat "$RUN_DIR/task.md")" > "$RUN_DIR/impl.out" 2>&1
+  "$(cat "$RUN_DIR/task.md")" < /dev/null > "$RUN_DIR/impl.out" 2>&1
 ```
 
 Troubleshooting, for a shape this suite does not prescribe: `--cd` must name
