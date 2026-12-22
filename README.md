@@ -495,8 +495,13 @@ claude plugin install dev-lead@dev-lead
 ```
 
 Skills then load namespaced (`dev-lead:codex-implement`,
-`dev-lead:dev-lead`, …). `claude plugin marketplace update dev-lead`
-pulls later versions.
+`dev-lead:dev-lead`, …). A later version takes both commands, in this order,
+and a new session; the second one alone answers "already at the latest version":
+
+```bash
+claude plugin marketplace update dev-lead
+claude plugin update dev-lead@dev-lead
+```
 
 **Or symlink the skills** (no plugin machinery):
 

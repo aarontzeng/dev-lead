@@ -538,6 +538,22 @@ What to do with it:
 - This is one account's observation of one CLI version. The 2026-09-15 note in the skill (a worktree
   target that ran clean) names no agy version, so the two do not contradict each other.
 
+## `send_message` is not limited to the leg's own subagents (measured 2026-12-22, agy 1.6.1)
+
+The tool sends text to any agy conversation on the host whose ID it is given,
+not only to a parent or a subagent. Measured with two unrelated throwaway
+conversations, the sender in `--mode plan --sandbox` with
+`toolPermission: request-review` and only `git log` allowed: no permission was
+asked, the result carried no `denied_actions`, and the text stands in the other
+conversation as a high-priority SYSTEM_MESSAGE. The receiver had already ended
+and ran no turn while watched; one that is open in a TUI was not tested. The
+tool calls itself "not a channel to the user".
+
+So a check of a leg's tool calls cannot accept `send_message` by name; it has to
+look at the recipient. `@children`, or an ID that the same transcript shows as
+started by the leg's own `invoke_subagent`, should stay inside the leg; that is
+the tool's description, not something measured here.
+
 ## Long briefs time out; a short read list does not (measured 2026-09-23)
 
 On long specification and design-record reviews in plan mode, 4 of 10 runs hit

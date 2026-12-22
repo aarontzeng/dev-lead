@@ -6072,7 +6072,8 @@ def test_quota_fetch(tmp):
                     rc = qf.main(["cursor", "--out", str(tmp / "cu3" / "cursor.json")])
                 check("quota-fetch cursor: " + label,
                       rc == want_rc and [t for t, _ in sent] == want_sent and set(looked_up) == set(want_sent)
-                      and says in err.getvalue() and not any(t in err.getvalue() for t in ("OLD", "NEW")),
+                      and (says in err.getvalue() if says else not err.getvalue())
+                      and not any(t in err.getvalue() for t in ("OLD", "NEW")),
                       (rc, sent, looked_up, err.getvalue()))
         finally:
             qf._cursor_tokens = real_tokens
