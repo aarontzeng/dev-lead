@@ -309,7 +309,8 @@ refresh does (its own lock and 10-minute back-off per source, under
   stored as it came when it carries a `five_hour` or `seven_day` utilization.
 - **cursor:** the access token from the macOS Keychain item
   `cursor-access-token` (cursor-agent 2026.12 on), cursor's `auth.json` or the
-  Cursor IDE's `state.vscdb`; the Connect RPCs `GetSandUsageStatus`, `GetPlanInfo`,
+  Cursor IDE's `state.vscdb`, in that order; the next one only when Cursor refuses
+  a login (HTTP 401); the Connect RPCs `GetSandUsageStatus`, `GetPlanInfo`,
   `GetCurrentPeriodUsage`, stored as schema 2 (`unified`, `plan`, `weekly_pct`,
   `weekly_reset`). The prepaid balance and the legacy billing-cycle summary are
   not fetched: the collector reads neither.

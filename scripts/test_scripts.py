@@ -6034,6 +6034,49 @@ def test_quota_fetch(tmp):
         rc = qf.main(["cursor", "--out", str(tmp / "cu2" / "cursor.json")])
         check("quota-fetch cursor: no answer exits 1", rc == 1, rc)
 
+        # an expired login in front of the one in use (macOS: the Keychain item before auth.json)
+        answers["GetSandUsageStatus"] = {"isUnified": True, "usagePercent": 0.3}
+        real_tokens, looked_up = qf._cursor_tokens, []
+
+        def logins(*tokens):
+            def gen():
+                for tok in tokens:
+                    looked_up.append(tok)
+                    yield tok
+            return gen
+
+        def refusing(**codes):
+            def fake(url, headers, data=None):
+                tok = headers["Authorization"].split()[1]
+                sent.append((tok, url.rsplit("/", 1)[-1]))
+                return (codes[tok], None) if tok in codes else (200, answers.get(url.rsplit("/", 1)[-1]))
+            return fake
+        try:
+            for label, tokens, codes, want_rc, want_sent, says in (
+                    ("a login refused with 401 makes room for the next, which makes every later call",
+                     ("OLD", "NEW", "THIRD"), {"OLD": 401}, 0, ["OLD", "NEW", "NEW", "NEW"], ""),
+                    ("a login kept in two places is refused once",
+                     ("OLD", "OLD", "NEW"), {"OLD": 401}, 0, ["OLD", "NEW", "NEW", "NEW"], ""),
+                    ("an account that is refused (403) is not answered with another one's figure",
+                     ("OLD", "NEW"), {"OLD": 403}, 1, ["OLD"], "did not answer"),
+                    ("a failure that is not about the login does not try another one",
+                     ("OLD", "NEW"), {"OLD": 500}, 1, ["OLD"], "did not answer"),
+                    ("every login refused exits 1 and says so",
+                     ("OLD", "NEW"), {"OLD": 401, "NEW": 401}, 1, ["OLD", "NEW"], "refused every login found (HTTP 401)"),
+                    ("no login at all says where it looked", (), {}, 1, [], "no Cursor login found (cursor auth.json or")):
+                sent.clear()
+                looked_up.clear()
+                qf._cursor_tokens, qf._request = logins(*tokens), refusing(**codes)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    rc = qf.main(["cursor", "--out", str(tmp / "cu3" / "cursor.json")])
+                check("quota-fetch cursor: " + label,
+                      rc == want_rc and [t for t, _ in sent] == want_sent and set(looked_up) == set(want_sent)
+                      and says in err.getvalue() and not any(t in err.getvalue() for t in ("OLD", "NEW")),
+                      (rc, sent, looked_up, err.getvalue()))
+        finally:
+            qf._cursor_tokens = real_tokens
+
         # only the windows reach the disk, never the rest of the answer
         leaky = {"seven_day": {"utilization": 5, "resets_at": "2030-01-01T00:00:00Z", "token": "LEAK1"},
                  "five_hour": None, "seven_day_opus": None, "account": {"email": "LEAK2"},
@@ -6178,14 +6221,20 @@ def test_quota_fetch(tmp):
         try:
             qf.subprocess.run = keychain("KEYCHAIN-TOKEN\n")
             qf.sys.platform = "darwin"
-            mac = qf._cursor_token()
+            real_db, qf._cursor_state_db = qf._cursor_state_db, lambda: 1 / 0
+            try:
+                mac_first = next(qf._cursor_tokens())
+            finally:
+                qf._cursor_state_db = real_db
+            asked.clear()
+            mac = list(qf._cursor_tokens())
             qf.subprocess.run = keychain("")
-            mac_empty = qf._cursor_token()
+            mac_empty = list(qf._cursor_tokens())
             qf.subprocess.run = keychain(subprocess.TimeoutExpired("security", 10))
-            mac_slow = qf._cursor_token()
+            mac_slow = list(qf._cursor_tokens())
             mac_asked = len(asked)
             qf.sys.platform = "linux"
-            other = qf._cursor_token()
+            other = list(qf._cursor_tokens())
         finally:
             qf.subprocess.run = real_run
             qf.sys.platform = "linux"
@@ -6194,11 +6243,12 @@ def test_quota_fetch(tmp):
                 auth.unlink()
             else:
                 auth.write_text(had)
+        check("quota-fetch cursor: a later login is not looked up before it is needed", mac_first == "KEYCHAIN-TOKEN", mac_first)
         check("quota-fetch cursor: on macOS the Keychain item comes before auth.json; no item or no answer falls back",
-              (mac, mac_empty, mac_slow) == ("KEYCHAIN-TOKEN", "FILE-TOKEN", "FILE-TOKEN"), "wrong source")
+              (mac, mac_empty, mac_slow) == (["KEYCHAIN-TOKEN", "FILE-TOKEN"], ["FILE-TOKEN"], ["FILE-TOKEN"]), "wrong source")
         check("quota-fetch cursor: the Keychain is asked for cursor-access-token by absolute path, without the "
               "exported Claude token, and only on macOS",
-              other == "FILE-TOKEN" and mac_asked == len(asked) == 3
+              other == ["FILE-TOKEN"] and mac_asked == len(asked) == 3
               and all(a == ["/usr/bin/security", "find-generic-password", "-s", "cursor-access-token", "-w"]
                       and "CLAUDE_CODE_OAUTH_TOKEN" not in e for a, e in asked), [a for a, _ in asked])
     finally:

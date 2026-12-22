@@ -17,7 +17,8 @@ cache is missing or older than its TTL.
           which is what collect_claude reads.
   cursor  the Cursor login's access token: the macOS Keychain item
           "cursor-access-token" (cursor-agent 2026.12 on), ~/.config/cursor/auth.json
-          (cursor-agent) or the Cursor IDE's state.vscdb.
+          (cursor-agent) or the Cursor IDE's state.vscdb; the next one when Cursor
+          refuses a login (401).
           Connect RPCs GetSandUsageStatus / GetPlanInfo / GetCurrentPeriodUsage;
           stored as {"schema": 2, "unified": ..., "weekly_pct", "weekly_reset", "plan"},
           which collect_cursor reads. A plan that is not unified is stored as
@@ -212,14 +213,15 @@ def _cursor_state_db():
     return os.path.join(base, "Cursor", "User", "globalStorage", "state.vscdb")
 
 
-def _cursor_token():
+def _cursor_tokens():
+    """Every Cursor login on this machine, the likeliest first. The next one is looked up only when asked for."""
     if sys.platform == "darwin":
         try:
             env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_OAUTH_TOKEN"}
             tok = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "cursor-access-token", "-w"],
                                  capture_output=True, text=True, timeout=10, check=False, env=env).stdout.strip()
             if tok:
-                return tok
+                yield tok
         except (OSError, subprocess.SubprocessError, ValueError):
             pass
     if IS_WINDOWS:
@@ -242,7 +244,7 @@ def _cursor_token():
         except (OSError, ValueError, AttributeError):
             continue
         if isinstance(tok, str) and tok:
-            return tok
+            yield tok
     db = _cursor_state_db()
     if os.path.isfile(db):
         try:
@@ -253,12 +255,10 @@ def _cursor_token():
                 row = con.execute("SELECT value FROM ItemTable WHERE key='cursorAuth/accessToken'").fetchone()
             finally:
                 con.close()
-            if row and isinstance(row[0], str) and row[0]:
-                return row[0]
         except Exception:                         # noqa: BLE001 -- any sqlite failure is "not found here"
-            pass
-    raise FetchError("no Cursor login found (%scursor auth.json or the Cursor IDE's state.vscdb)"
-                     % ("the Keychain, " if sys.platform == "darwin" else ""))
+            row = None
+        if row and isinstance(row[0], str) and row[0]:
+            yield row[0]
 
 
 def _number(value):
@@ -275,19 +275,33 @@ def _number(value):
 
 
 def fetch_cursor():
-    token = _cursor_token()
-
-    def rpc(name):
-        status, doc = _request(CURSOR_RPC + name, {
+    def call(token, name):
+        return _request(CURSOR_RPC + name, {
             "Authorization": "Bearer " + token,
             "Content-Type": "application/json",
             "Connect-Protocol-Version": "1",
         }, data=b"{}")
-        return doc if status == 200 else None
 
-    sand = rpc("GetSandUsageStatus")
-    if sand is None:
+    status, tried = None, set()
+    for token in _cursor_tokens():                # an expired login can lie in front of the one in use
+        if token in tried:
+            continue
+        tried.add(token)
+        status, sand = call(token, "GetSandUsageStatus")
+        if status != 401:                         # 403 is a refusal of the account: another one is no answer to it
+            break
+    if status is None:
+        raise FetchError("no Cursor login found (%scursor auth.json or the Cursor IDE's state.vscdb)"
+                         % ("the Keychain, " if sys.platform == "darwin" else ""))
+    if status == 401:
+        raise FetchError("Cursor refused every login found (HTTP 401): run cursor-agent once, it renews its login")
+    if status != 200 or sand is None:
         raise FetchError("Cursor GetSandUsageStatus did not answer")
+
+    def rpc(name):
+        got, doc = call(token, name)
+        return doc if got == 200 else None
+
     if sand.get("isUnified") is not True:
         return {"schema": 2, "unified": False}
     plan = sand.get("cursorPlanName") if isinstance(sand.get("cursorPlanName"), str) else ""
