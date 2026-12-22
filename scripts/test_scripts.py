@@ -2172,7 +2172,9 @@ def test_lint_delegate_guardrails():
             '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" "$RUN_DIR/remote-refs.before" || exit 1\n'
             '"$DEV_LEAD/scripts/leg-log-check.sh" cursor-implement "$RUN_DIR/impl.json" || exit 1\n',
         "skills/agy-implement/SKILL.md":
-            '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" "$RUN_DIR/remote-refs.before" || exit 1\n',
+            '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" "$RUN_DIR/remote-refs.before" || exit 1\n'
+            '"$DEV_LEAD/scripts/leg-log-check.sh" agy-implement "$RUN_DIR/impl.json" || exit 1\n'
+            '    --output-format json \\\n    --print-timeout 20m0s > "$RUN_DIR/impl.json" 2> "$RUN_DIR/impl.err"\n',
         "skills/opencode-implement/SKILL.md":
             '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" "$RUN_DIR/remote-refs.before" || exit 1\n',
     }
@@ -2229,20 +2231,29 @@ def test_lint_delegate_guardrails():
     got = run_against(no_log_check)
     check("delegate: flags a Cursor handoff without the all-blocked log check",
           any("cursor-implement" in e and "leg-log-check.sh" in e for e in got), f"got {got}")
+    no_log_check = dict(good)
+    no_log_check["skills/agy-implement/SKILL.md"] = good["skills/opencode-implement/SKILL.md"]
+    got = run_against(no_log_check)
+    check("delegate: flags an agy handoff without the denied-tool check",
+          any("agy-implement" in e and "leg-log-check.sh" in e for e in got), f"got {got}")
+
+    shipped = (SCRIPTS.parent / "skills/agy-implement/SKILL.md").read_text(encoding="utf-8")    # its prose names the flag too
+    for old, new in (("    --output-format json \\\n", ""), ('" 2> "$RUN_DIR/impl.err"', '" 2>&1')):
+        assert old in shipped
+        got = run_against({**good, "skills/agy-implement/SKILL.md": shipped.replace(old, new)})
+        check("delegate: flags an agy launch that no longer keeps the JSON result by itself: %r" % (new or "plain text"),
+              len(got) == 1 and "agy-implement" in got[0], f"got {got}")
 
     # agy and opencode shipped the check WITHOUT `|| exit 1` until 2026-09-25:
     # a detected push printed its delta and the handoff carried on. Both are
     # in the table now, so the open form fails lint for every implement skill.
     for skill in ("agy", "opencode"):
         open_form = dict(good)
-        open_form[f"skills/{skill}-implement/SKILL.md"] = (
-            '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" '
-            '"$RUN_DIR/remote-refs.before"\n'
-        )
+        name = f"skills/{skill}-implement/SKILL.md"
+        open_form[name] = good[name].replace('remote-refs.before" || exit 1', 'remote-refs.before"')   # that line only
         got = run_against(open_form)
         check(f"delegate: flags a {skill} ref check that can continue after failure",
-              any(f"{skill}-implement" in e and "|| exit 1" in e for e in got),
-              f"got {got}")
+              len(got) == 1 and f"{skill}-implement" in got[0] and "snapshot-refs.sh" in got[0], f"got {got}")
 
 
 # ------------------------------------------------ lint delegate audit trails ----
@@ -17358,6 +17369,26 @@ def test_leg_log_check(tmp):
         r = run(script, "cursor-implement", successful)
         check("leg-log-check: cursor implement fails without a delivered report: " + label,
               r.returncode == 1 and "did not deliver a report" in r.stderr, f"rc={r.returncode} err={r.stderr!r}")
+    # agy implement: the two shapes of one day's runs (agy 1.6.1, 2026-12-22), then what else must not pass
+    done = {"conversation_id": "c", "status": "SUCCESS", "response": "I added the entry.\n", "num_turns": 1}
+    denied = dict(done, response="Waiting for the subagent.\n", denied_actions=[{"action": "command", "display_name": "Bash"}])
+    for label, body, want, says in (
+            ("a delivered report", json.dumps(done), 0, "OK (agy-implement)"),
+            ("a report after a banner line", "Update available {1.6.2}\n" + json.dumps(done, indent=2), 0, "OK"),
+            ("no denial spelled as an empty list", json.dumps(dict(done, denied_actions=[])), 0, "OK"),
+            ("a denied tool call under status SUCCESS", json.dumps(denied), 1, "denied (command)"),
+            ("a denied call in one of two results", json.dumps(done) + "\n" + json.dumps(denied), 1, "denied (command)"),
+            ("an unknown spelling of denied_actions", json.dumps(dict(done, denied_actions="command")), 1, "denied (command)"),
+            ("an empty answer", json.dumps(dict(done, response=" \n")), 1, "answer is empty"),
+            ("an answer that is no text", json.dumps(dict(done, response=None)), 1, "answer is empty"),
+            ("another status", json.dumps(dict(done, status="ERROR")), 1, "status is 'ERROR'"),
+            ("plain text output", "I added the entry.\n", 1, "--output-format json"),
+            ("a cut-off object", json.dumps(done)[:-5], 1, "--output-format json")):
+        logfile = tmp / "agy-impl.json"
+        logfile.write_text(body)
+        r = run(script, "agy-implement", logfile)
+        check("leg-log-check: agy implement, %s -> exit %d" % (label, want),
+              r.returncode == want and says in (r.stderr if want else r.stdout), f"rc={r.returncode} {r.stdout!r} {r.stderr!r}")
     report = "## Claim 1 -- HOLDS\nsrc/x.py:12 quoted code.\n## Claim 2 -- BROKEN\ntrigger -> consequence\n"
     long_err = ("ResourceExhausted: 429 Resource has been exhausted (e.g. check quota). "
                 "Quota exceeded for quota metric 'GenerateContent requests'.\n") * 8

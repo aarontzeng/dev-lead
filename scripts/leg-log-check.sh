@@ -19,7 +19,7 @@
 # still does.
 #
 # Usage: leg-log-check.sh <adapter> <log-file> [--expect <regex>]
-#   cursor-implement checks the JSON handoff, not review verdict vocabulary.
+#   cursor-implement and agy-implement check the JSON handoff, not review verdict vocabulary.
 #   --expect  what a delivered report must contain (Python regex, multiline).
 #             Default: the verdict vocabulary dev-lead briefs demand, plus
 #             codex adversarial-review's "Verdict:" line. Pass your own when a
@@ -111,6 +111,35 @@ if adapter in ("cursor", "cursor-implement"):
                          "dispatch; reading all of them\n" % len(results))
     # all of them: the longest is not necessarily the one carrying the verdicts
     text = "\n".join(results)
+
+# agy implement, `--output-format json`: a run whose tool call was denied still ends with status SUCCESS and exit 0,
+# with an empty answer or with whatever it said last ("Waiting for the subagent.", 2026-12-22: 50k tokens, no edit).
+# `denied_actions` is the only trace, and the run did not do what it set out to do.
+if adapter == "agy-implement":
+    dec, i, results = json.JSONDecoder(), 0, []
+    while (j := text.find("{", i)) >= 0:
+        try:
+            obj, i = dec.raw_decode(text, j)
+        except ValueError:
+            i = j + 1
+            continue
+        if isinstance(obj, dict) and "status" in obj and "response" in obj:
+            results.append(obj)
+    if not results:
+        fail("no JSON result object (status + response) -- run it with --output-format json; the leg did not deliver a report")
+    for obj in results:
+        denied = obj.get("denied_actions")
+        if denied:
+            names = sorted({str(d.get("action") if isinstance(d, dict) else d) for d in denied} if isinstance(denied, list)
+                           else {str(denied)})
+            fail("a tool call was denied (%s), whatever the status says -- edits made before it may be on disk: read the "
+                 "diff, then allow the tool or change the brief and rerun" % ", ".join(names))
+        if obj["status"] != "SUCCESS":
+            fail("the result's status is %r" % (obj["status"],))
+        if not isinstance(obj["response"], str) or not obj["response"].strip():
+            fail("the answer is empty: the leg did not deliver a report")
+    print("leg-log-check: OK (agy-implement): an answer and no denied tool call; the diff is still the evidence")
+    sys.exit(0)
 
 # Known refusal shapes, matched as the whole lines the CLIs write, so a review
 # that merely mentions the words is not one.

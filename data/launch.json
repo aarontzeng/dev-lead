@@ -97,6 +97,8 @@
           "--add-dir",
           "{TARGET}",
           "--disable-slash-commands",
+          "--output-format",
+          "json",
           "--print-timeout",
           "20m0s"
         ],

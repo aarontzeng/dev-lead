@@ -956,6 +956,9 @@ DELEGATE_GUARDRAILS = {
         "required": (
             '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" '
             '"$RUN_DIR/remote-refs.before" || exit 1',
+            '"$DEV_LEAD/scripts/leg-log-check.sh" agy-implement "$RUN_DIR/impl.json" || exit 1',
+            # the launch's own lines: the check reads the JSON, and stderr must not run into it
+            '    --output-format json \\\n    --print-timeout 20m0s > "$RUN_DIR/impl.json" 2> "$RUN_DIR/impl.err"\n',
         ),
         "forbidden": ("remote-refs.after",),
     },

@@ -82,7 +82,8 @@ agy -p "$(cat "$RUN_DIR/task.md")" \
     --sandbox \
     --add-dir "$WORKTREE" \
     --disable-slash-commands \
-    --print-timeout 20m0s
+    --output-format json \
+    --print-timeout 20m0s > "$RUN_DIR/impl.json" 2> "$RUN_DIR/impl.err"
 ```
 
 Unlike the review role, this one keeps `--disable-slash-commands`: measured,
@@ -95,6 +96,9 @@ Role-specific choices:
 - **`--mode accept-edits`** is the write mode and the whole point.
 - **`--add-dir "$WORKTREE"`** — the worktree, never the main checkout.
 - **`--print-timeout 20m0s`** — implementations run longer than reviews.
+- **`--output-format json`** — a run whose tool call was denied ends with
+  status SUCCESS and exit 0; only `denied_actions` in the JSON says so. The
+  report is its `response`; `leg-log-check.sh agy-implement` reads both.
 - **Gemini model tier** — the default is `gemini-4-neon-high` (the
   roster's), with the `-high` suffix; the suffix IS the effort, so change only
   `AGY_MODEL` to `-medium` or `-low` if the task calls for it, nothing else.
@@ -155,8 +159,7 @@ Role-specific choices:
   with `Waiting for the subagent.`, status SUCCESS, `denied_actions` naming
   `command`, no edit, 50k tokens. The same task with the line numbers in the brief and
   "never start a subagent" was done correctly in 14 s and 25k tokens. So
-  `grep` before dispatch, and with `--output-format json` read
-  `denied_actions` before the report.
+  `grep` before dispatch.
 - **Tests: PIN the exact command, because only the allow-listed spellings
   exist.** Any other spelling (`.venv/bin/pytest`, `uv run pytest`,
   `make test`) is auto-denied and **kills the whole run with zero output** —
@@ -207,6 +210,7 @@ Role-specific choices:
    ```bash
    DEV_LEAD=${DEV_LEAD_ROOT:-$(ls -d "$HOME"/.claude/plugins/cache/dev-lead/dev-lead/* 2>/dev/null | sort -V | tail -1)}
    "$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" "$RUN_DIR/remote-refs.before" || exit 1
+   "$DEV_LEAD/scripts/leg-log-check.sh" agy-implement "$RUN_DIR/impl.json" || exit 1
    ```
 
    Any delta means something pushed during the run: a stop-and-report
@@ -215,6 +219,9 @@ Role-specific choices:
    (`refs/for/*`) does not create one, so the check is a tripwire for the
    common case, not an alibi — which is why the allow-list still excludes
    `git push` itself.)
+   The log check fails a run with a denied tool call, an empty answer or no
+   JSON result. The reason can also stand in `impl.err` (the `jetski:` line).
+   Edits made before the denial may be on disk: read the diff before you rerun.
 2. **Run the test suite yourself**, in the worktree, regardless of what agy
    self-reported.
 3. **Mutation-check every new regression test**: run it against the pre-fix
