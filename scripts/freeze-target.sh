@@ -88,6 +88,8 @@ sha=$(git -C "$repo" rev-parse --verify "${committish}^{commit}" 2>/dev/null) \
 # own "fatal:" surfacing with no freeze-target: prefix.
 case "$dest" in
   /*) ;;
+  # Git Bash: C:/x and C:\x are absolute there (elsewhere "C:" is an ordinary directory name)
+  [A-Za-z]:[/\\]*) if command -v cygpath >/dev/null 2>&1; then dest=$(cygpath -u -- "$dest"); else dest=$PWD/$dest; fi ;;
   *)  dest=$PWD/$dest ;;
 esac
 

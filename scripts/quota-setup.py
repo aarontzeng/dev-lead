@@ -71,7 +71,15 @@ def cursor_login_present():
     base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     ide = (Path.home() / "Library" / "Application Support" / "Cursor" if sys.platform == "darwin"
            else base / "Cursor") / "User" / "globalStorage" / "state.vscdb"
-    return (base / "cursor" / "auth.json").is_file() or ide.is_file()
+    if (base / "cursor" / "auth.json").is_file() or ide.is_file():
+        return True
+    if sys.platform != "darwin":
+        return False
+    try:                                          # cursor-agent 2026.12 on: the Keychain; without -w no secret is read
+        return subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "cursor-access-token"],
+                              capture_output=True, timeout=10, check=False).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def _read_json(path):

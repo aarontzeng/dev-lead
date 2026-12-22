@@ -307,8 +307,9 @@ refresh does (its own lock and 10-minute back-off per source, under
   `Claude Code-credentials`, or `~/.claude/.credentials.json`
   (`claudeAiOauth.accessToken`); `GET https://api.anthropic.com/api/oauth/usage`,
   stored as it came when it carries a `five_hour` or `seven_day` utilization.
-- **cursor:** the access token from cursor's `auth.json` or the Cursor IDE's
-  `state.vscdb`; the Connect RPCs `GetSandUsageStatus`, `GetPlanInfo`,
+- **cursor:** the access token from the macOS Keychain item
+  `cursor-access-token` (cursor-agent 2026.12 on), cursor's `auth.json` or the
+  Cursor IDE's `state.vscdb`; the Connect RPCs `GetSandUsageStatus`, `GetPlanInfo`,
   `GetCurrentPeriodUsage`, stored as schema 2 (`unified`, `plan`, `weekly_pct`,
   `weekly_reset`). The prepaid balance and the legacy billing-cycle summary are
   not fetched: the collector reads neither.

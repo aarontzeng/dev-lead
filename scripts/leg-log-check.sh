@@ -146,20 +146,40 @@ loops = list(LOOP.finditer(text)) if adapter == "opencode" else []
 # lock-down file says (2026-12-11, three hosts). --print-logs names both; leg-cmd.sh's isolated launch shows neither.
 # What it catches: a log line whose message begins with "mcp" (an isolated leg logs none), and a watched config directory named
 # `.config/opencode` that is not THIS run's home (`opencode-home` beside the log, as leg-cmd.sh lays it out). Not
-# recognised: a user layer under a custom XDG_CONFIG_HOME, a path with a space (log paths are unquoted), or an MCP event
-# logged under another message name. Fail-closed the other way: a report that quotes a whole log line of either kind
+# recognised: a user layer under a custom XDG_CONFIG_HOME, or an MCP event logged under another message name. Fail-closed the other way: a report that quotes a whole log line of either kind
 # at the start of a line fails too (as quoted loop lines do) -- the lead reads the log and reruns or keeps it.
 if adapter == "opencode":
     if re.search(r'^timestamp=\S+ level=\w+ .*\bmessage="?mcp\b', text, re.M | re.I):
         fail("the leg logged MCP activity: it ran with a user config layer (the shared service or the real HOME); "
              "its servers ran with their credentials -- rerun through leg-cmd.sh, which launches "
              "--standalone under an empty HOME")
-    own_home = os.path.join(os.path.dirname(os.path.abspath(log)), "opencode-home") + os.sep
-    user_cfg = [m.group(1) for m in re.finditer(r'^timestamp=\S+ .*\bpath=(\S*/\.config/opencode)(?:[/\s]|$)', text, re.M)
-                if not (m.group(1) + os.sep).startswith(own_home)]
+    import importlib.util
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("lockdown", os.path.join(os.environ["HERE"],
+                                                                           "check-opencode-lockdown.py"))
+    lockdown = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lockdown)
+    home_dir = os.path.join(os.path.dirname(os.path.abspath(log)), "opencode-home")
+    # the value of path=: quoted, or up to ANY later ` key=` or the end of the line -- a directory name may hold a
+    # space, and ` team=` as well, so an unquoted value has no certain end and every possible one is looked at
+    watched = []
+    for line in text.splitlines():
+        for m in re.finditer(r'\bpath=("[^"]*"|.*)', line) if line.startswith("timestamp=") else ():
+            value = m.group(1)
+            ends = [] if value.startswith('"') else [k.start() for k in re.finditer(r"\s+\w+=", value)]
+            watched += [value[:end].strip().strip('"') for end in ends + [len(value)]]
+    user_cfg = [p for p in watched if lockdown.is_opencode_config(p) and not lockdown.inside(p, home_dir)]
     if user_cfg:
         fail("the leg watched a user config directory (%s): it ran with a user config layer -- rerun through "
              "leg-cmd.sh, which launches --standalone under an empty HOME" % user_cfg[0])
+    # check-opencode-lockdown.py --home saw an empty HOME before the prompt was built; a file written there between
+    # that check and the launch is loaded as the user's config. The leg itself leaves only empty directories, so the
+    # same check afterwards names it (a writer that also removed its file again is not seen).
+    if os.path.lexists(home_dir):
+        why = lockdown.home_problem(home_dir)
+        if why:
+            fail("the leg's isolated HOME is not empty after the run (%s): it may have been loaded as a user "
+                 "config layer -- rerun with a new $RUN_DIR" % why)
 
 hits = len(verdict.findall(text))
 if not hits:

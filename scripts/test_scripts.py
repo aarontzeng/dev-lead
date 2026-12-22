@@ -6147,6 +6147,48 @@ def test_quota_fetch(tmp):
             fresh.urllib.request.build_opener = real_build
         check("quota-fetch: a body that trickles in is cut at the whole-fetch deadline",
               got == "ran out of time" and time.monotonic() - started < 3, (got, _Trickle.reads))
+        # macOS: cursor-agent 2026.12 keeps its token in the Keychain, not in auth.json
+        asked = []
+
+        def keychain(answer):
+            def fake(argv, **kw):
+                asked.append((argv, kw.get("env") or {}))
+                if isinstance(answer, Exception):
+                    raise answer
+                return subprocess.CompletedProcess(argv, 0 if answer else 44, answer, "")
+            return fake
+        real_run = qf.subprocess.run
+        auth = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "cursor" / "auth.json"
+        had = auth.read_text() if auth.exists() else None
+        auth.parent.mkdir(parents=True, exist_ok=True)
+        auth.write_text(json.dumps({"accessToken": "FILE-TOKEN"}))
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "claude-exported"
+        try:
+            qf.subprocess.run = keychain("KEYCHAIN-TOKEN\n")
+            qf.sys.platform = "darwin"
+            mac = qf._cursor_token()
+            qf.subprocess.run = keychain("")
+            mac_empty = qf._cursor_token()
+            qf.subprocess.run = keychain(subprocess.TimeoutExpired("security", 10))
+            mac_slow = qf._cursor_token()
+            mac_asked = len(asked)
+            qf.sys.platform = "linux"
+            other = qf._cursor_token()
+        finally:
+            qf.subprocess.run = real_run
+            qf.sys.platform = "linux"
+            os.environ.pop("CLAUDE_CODE_OAUTH_TOKEN", None)
+            if had is None:
+                auth.unlink()
+            else:
+                auth.write_text(had)
+        check("quota-fetch cursor: on macOS the Keychain item comes before auth.json; no item or no answer falls back",
+              (mac, mac_empty, mac_slow) == ("KEYCHAIN-TOKEN", "FILE-TOKEN", "FILE-TOKEN"), "wrong source")
+        check("quota-fetch cursor: the Keychain is asked for cursor-access-token by absolute path, without the "
+              "exported Claude token, and only on macOS",
+              other == "FILE-TOKEN" and mac_asked == len(asked) == 3
+              and all(a == ["/usr/bin/security", "find-generic-password", "-s", "cursor-access-token", "-w"]
+                      and "CLAUDE_CODE_OAUTH_TOKEN" not in e for a, e in asked), [a for a, _ in asked])
     finally:
         qf.sys.platform = old_platform
         os.environ.clear()
@@ -8750,6 +8792,8 @@ def test_opencode_lockdown(tmp):
         out2 = subprocess.run(["bash", "-c", 'eval "$(cat)"'], input=emitted, capture_output=True, text=True, env=env)
         check("isolated home: a config left in the home stops the paid run",
               "LEG-RAN" not in out2.stdout and "isolated HOME must be empty" in out2.stderr, out2.stdout + out2.stderr)
+        check("isolated home: that refusal names the home, not the lock-down config, as what to change",
+              "use a new $RUN_DIR" in out2.stderr and "write the lock-down config" not in out2.stderr, out2.stderr)
         shutil.rmtree(rdir / "opencode-home")
         check("rebutted: an opencode leg (subshell cd) reads $RUN_DIR/rebutted.md in its framed prompt",
               "Settled in earlier rounds" in out.stdout and "F7 settled" in out.stdout, out.stdout[-600:] + out.stderr)
@@ -10575,14 +10619,13 @@ def test_leg_cmd():
     os.environ.clear()
     os.environ.update(gate_env)
     # opencode review is framed since 0.6.30: every render names base and target.
-    gate_target = str(SCRIPTS.parent)
-    if (SCRIPTS.parent / ".git").is_file():
-        # The suite is running from a git WORKTREE checkout. leg-cmd.sh refuses an agy
-        # review whose target is a worktree, so render against a clone of the same HEAD.
-        _clone = gate_home / "gate-clone"
-        _made = run(SCRIPTS / "freeze-target.sh", SCRIPTS.parent, gate_head, _clone, "--clone")
-        check("leg-cmd: fixture clone of the worktree checkout", _made.returncode == 0, _made.stderr)
-        gate_target = str(_clone)
+    # Always a clone of HEAD in the temporary directory: leg-cmd.sh refuses an agy review whose target is a git
+    # worktree, and the checkout-config guard walks up from the target, so a checkout under a home with a
+    # populated ~/.opencode was refused there (the test's own HOME is another one).
+    _clone = gate_home / "gate-clone"
+    _made = run(SCRIPTS / "freeze-target.sh", SCRIPTS.parent, gate_head, _clone, "--clone")
+    check("leg-cmd: fixture clone of the checkout", _made.returncode == 0, _made.stderr)
+    gate_target = str(_clone)
     OC = ["--base", "abc", "--target", gate_target, "--no-triage", "test fixture", "--head", "HEAD"]
     check("leg-cmd: script exists", script.is_file())
     if not script.is_file():
@@ -16885,6 +16928,17 @@ def test_freeze_opencode_lockdown(tmp):
     rules = json.loads((doubled / "opencode.json").read_text())["permission"]["external_directory"] if r.returncode == 0 else {}
     check("freeze: repeated slashes in the evidence path are collapsed (macOS TMPDIR ends in one)",
           r.returncode == 0 and list(rules) == ["*", str(tmp) + "/run/evidence/*"], r.stderr + str(rules))
+    drive = tmp / "drive"
+    (drive / "bin").mkdir(parents=True)
+    for cyg in (False, True):                 # with cygpath (Git Bash) C:/ is absolute, without it a relative name
+        if cyg:
+            (drive / "bin" / "cygpath").write_text('#!/bin/sh\necho "%s/converted"\n' % drive)
+            (drive / "bin" / "cygpath").chmod(0o755)
+        r = subprocess.run([str(freeze), str(repo), "HEAD", "C:/frozen"], cwd=drive, capture_output=True, text=True,
+                           env=dict(os.environ, PATH="%s:%s" % (drive / "bin", os.environ["PATH"])))
+        made = drive / "converted" if cyg else drive / "C:" / "frozen"
+        check("freeze: a C:/ destination is %s" % ("converted where cygpath exists" if cyg else "relative elsewhere"),
+              r.returncode == 0 and (made / ".git").exists(), r.stderr[-300:])
     hooks = tmp / "lock-hooks"
     hooks.mkdir()
     ran = tmp / "post-checkout-ran"
@@ -16895,6 +16949,31 @@ def test_freeze_opencode_lockdown(tmp):
     git(hooked, "config", "core.hooksPath", str(hooks))
     r = run(freeze, hooked, "HEAD", tmp / "lock-hooked")
     check("freeze: a worktree freeze runs no checkout hook", r.returncode == 0 and not ran.exists(), r.stderr)
+    lock = _load_script("check-opencode-lockdown.py", "lockdown_windows_t")
+    check("lockdown: on Windows a drive-letter path is a literal absolute path, with the same rules after it",
+          lock._literal_path("D:/run/evidence/*", windows=True) and lock._literal_path("/run/evidence/*", windows=True)
+          and not any(lock._literal_path(p, windows=True) for p in
+                      ("D:/x/*", "D:run/evidence/*", "DD:/run/evidence/*", "D:/run/../evidence/*", "D:/*",
+                       "D:/run/evi*/x", "D:\\run\\evidence", "relative/evidence")))
+    check("lockdown: elsewhere a drive-letter path is relative and refused",
+          not lock._literal_path("D:/run/evidence/*", windows=False))
+    check("lockdown: the evidence rule expected on Windows is the one freeze-target.sh writes, for every spelling",
+          {lock._evidence_rule(p, windows=True) for p in ("D:/run/evidence", "D:\\run\\evidence", "D:/run//evidence/")}
+          == {"D:/run/evidence/*"} and lock._evidence_rule("/run/evidence", windows=False) == "/run/evidence/*")
+    own = "C:\\run\\x\\opencode-home"
+    check("lockdown: a Windows log path below the run's own home is recognised in every spelling, a sibling is not",
+          lock.inside("/c/run/x/opencode-home/.config/opencode", own)
+          and all(lock.inside(p, h) for h in (own, "/c/run/x/opencode-home", "C:/run/x/opencode-home") for p in
+              ("C:\\run\\x\\opencode-home\\.config\\opencode", "c:/run/x/opencode-home/.config/opencode",
+               "C:\\\\run\\\\x\\\\opencode-home\\\\.config\\\\opencode"))
+          and not lock.inside("C:\\run\\x\\opencode-home2\\.config\\opencode", own)
+          and not lock.inside("D:\\run\\x\\opencode-home\\.config\\opencode", own)
+          and not lock.inside("C:\\run\\x\\opencode-home\\..\\..\\u\\.config\\opencode", own)
+          and not lock.inside("C:\\Users\\u\\.config\\opencode", own))
+    check("lockdown: a POSIX path is compared as it stands",
+          lock.inside("/run/x/opencode-home/.config/opencode", "/run/x/opencode-home")
+          and not lock.inside("/run/X/opencode-home/.config/opencode", "/run/x/opencode-home")
+          and not lock.inside("/run/x/opencode-home2/.config", "/run/x/opencode-home"))
     for bad in ("", "relative/evidence", "/x", "/tmp/bad*/evidence", "/tmp/a/../evidence"):
         d = tmp / ("bad-evidence-%d" % len(bad))
         result = run(freeze, repo, "HEAD", d, "--opencode-lockdown", "--evidence-dir", bad)
@@ -17144,6 +17223,13 @@ def test_leg_log_check(tmp):
     r = run(script, "cursor-implement", successful)
     check("leg-log-check: cursor implement accepts a successful result without review verdicts",
           r.returncode == 0, f"rc={r.returncode} err={r.stderr!r}")
+    for label, change in (("is_error", {"is_error": True}), ("no request_id", {"request_id": None}),
+                          ("another subtype", {"subtype": "error"})):
+        successful.write_text(json.dumps(dict({"type": "result", "subtype": "success", "is_error": False,
+                                               "request_id": "r1", "result": "Implemented the change."}, **change)))
+        r = run(script, "cursor-implement", successful)
+        check("leg-log-check: cursor implement fails without a delivered report: " + label,
+              r.returncode == 1 and "did not deliver a report" in r.stderr, f"rc={r.returncode} err={r.stderr!r}")
     report = "## Claim 1 -- HOLDS\nsrc/x.py:12 quoted code.\n## Claim 2 -- BROKEN\ntrigger -> consequence\n"
     long_err = ("ResourceExhausted: 429 Resource has been exhausted (e.g. check quota). "
                 "Quota exceeded for quota metric 'GenerateContent requests'.\n") * 8
@@ -17174,6 +17260,36 @@ def test_leg_log_check(tmp):
         ("opencode: only this run's isolated home watched", "opencode",
          'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher subscribe" '
          'path=%s/opencode-home/.config/opencode/skills\n' % tmp + report, 0),
+        ("opencode: a user config directory on Windows", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher started" '
+         'path=C:\\Users\\u\\.config\\opencode type=dir\n' + report, 1),
+        ("opencode: a user config directory on Windows, quoted and escaped", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher started" '
+         'path="C:\\\\Users\\\\u\\\\.config\\\\opencode\\\\plugins" type=dir\n' + report, 1),
+        ("opencode: a user config directory on Windows below a name with a space", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher started" '
+         'path=C:\\Users\\Jane Doe\\.config\\opencode type=dir\n' + report, 1),
+        ("opencode: the same, quoted", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher started" '
+         'path="C:\\Users\\Jane Doe\\.config\\opencode" type=dir\n' + report, 1),
+        ("opencode: a user config directory on Windows in another case", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher started" '
+         'path=C:\\Users\\u\\.CONFIG\\OpenCode\n' + report, 1),
+        ("opencode: a user config directory as Git Bash spells it, in another case", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher started" '
+         'path=/c/Users/u/.CONFIG/OpenCode type=dir\n' + report, 1),
+        ("opencode: a user config directory below a name that looks like the next log field", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher started" '
+         'path=/home/Jane team=blue/.config/opencode type=dir\n' + report, 1),
+        ("opencode: a path that leaves the run's own home through ..", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher started" '
+         'path=%s/opencode-home/../../u/.config/opencode type=dir\n' % tmp + report, 1),
+        ("opencode: a watched path that only resembles the config directory", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher started" '
+         'path=/home/u/.config/opencode-notes type=dir\n' + report, 0),
+        ("opencode: a user config directory on Windows with forward slashes", "opencode",
+         'timestamp=2026-12-11T13:05:31Z level=INFO run=r1 message="watcher started" '
+         'path=C:/Users/u/.config/opencode\n' + report, 1),
         ("a loop line quoted inside report text", "opencode",
          "the log said timestamp=2026-10-21T12:24:00Z level=INFO run=r1 message=loop "
          "session.id=ses_zz step=9\nexit=0\n", 1),
@@ -17215,6 +17331,15 @@ def test_leg_log_check(tmp):
         r = run(script, adapter, log)
         check(f"leg-log-check: {label} -> exit {want}", r.returncode == want,
               f"rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+    late = tmp / "llc-late-home"
+    (late / "opencode-home" / ".config" / "opencode").mkdir(parents=True)
+    (late / "leg.log").write_text(report)
+    r = run(script, "opencode", late / "leg.log")
+    check("leg-log-check: the empty directories a leg leaves in its isolated home are fine", r.returncode == 0, r.stderr)
+    (late / "opencode-home" / ".config" / "opencode" / "opencode.json").write_text("{}")
+    r = run(script, "opencode", late / "leg.log")
+    check("leg-log-check: a file that reached the isolated home after the launch check fails the leg",
+          r.returncode == 1 and "not empty after the run" in r.stderr and "opencode.json" in r.stderr, r.stderr)
     r = run(script, "opencode", logs["a refusal the leg worked around, then a report"])
     check("leg-log-check: a worked-around refusal is still WARNED about", "WARNING" in r.stderr, r.stderr)
     r = run(script, "opencode", logs["a report quoting the refusal words mid-line"])
@@ -17810,6 +17935,34 @@ def test_native(tmp):
         got = rec.read_text(encoding="utf-8").split("<ARG>") if rec.is_file() else []
         check("native: on Windows the emitted pwsh command hands the .ps1 the whole multi-line brief as one argument",
               ran.returncode == 0 and got[-1:] == [brief], (ran.returncode, got[-2:], ran.stderr[-400:]))
+
+    # an opencode review leg's files as this platform spells their paths: the evidence directory the lock-down allows,
+    # and the config directory opencode logs that it watches
+    def sh(script, *args):
+        return run(bash, (SCRIPTS / script).as_posix(), *args, env=env)
+    leg = tmp / "oc-run"
+    own = leg / "opencode-home" / ".config" / "opencode"
+    own.mkdir(parents=True)
+    spelled = [(leg / "evidence").as_posix()]
+    if os.name == "nt":
+        spelled.append("/" + spelled[0][0].lower() + spelled[0][2:])       # Git Bash's own form, /c/...
+    for n, evidence in enumerate(spelled):
+        target = tmp / ("oc-target-%d" % n)
+        r = sh("freeze-target.sh", repo.as_posix(), "HEAD", target.as_posix(), "--clone", "--opencode-lockdown",
+               "--evidence-dir", evidence)
+        check("native: freeze-target.sh takes the evidence directory as %s..." % evidence[:3], r.returncode == 0, r.stderr[-400:])
+        r = py("check-opencode-lockdown.py", target, leg / "evidence", "--home", leg / "opencode-home", env=env)
+        check("native: ...and the lock-down check accepts that target", r.returncode == 0, r.stderr[-400:])
+        r = py("check-opencode-lockdown.py", target, leg / "other", env=env)
+        check("native: ...but not for another evidence directory", r.returncode == 1, r.stderr[-400:])
+    for label, watched, want in (("the run's own config directory passes", own, 0),
+                                 ("the user's config directory fails", home / ".config" / "opencode", 1),
+                                 ("...and as Git Bash spells it", "/c/Users/u/.config/opencode", 1)):
+        log = leg / "leg.log"
+        log.write_text('timestamp=2026-12-22T00:00:00Z level=INFO run=r1 message="watcher started" path=%s type=dir\n'
+                       "Verdict: approve\n" % watched, encoding="utf-8")
+        r = sh("leg-log-check.sh", "opencode", log.as_posix())
+        check("native: leg-log-check.sh: %s" % label, r.returncode == want, (str(watched), r.stdout, r.stderr[-400:]))
 
 
 def _in_tmp(fn, *, cleanup=None, env=None):

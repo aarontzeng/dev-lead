@@ -42,6 +42,7 @@ leg standalone under that home; leg-log-check.sh checks the log afterwards.
 Exit 1 with the reason otherwise.
 """
 import json
+import ntpath
 import os
 import re
 import subprocess
@@ -62,16 +63,25 @@ def _unique_object(pairs):
     return result
 
 
-def _literal_path(key):
+def _literal_path(key, windows=os.name == "nt"):
     """An absolute path of 2+ literal segments, optionally ending in /*: no empty, "." or ".." segment
-    (they normalize to a broader path: "/././*" is "/*"), no other wildcard."""
+    (they normalize to a broader path: "/././*" is "/*"), no other wildcard. On Windows a drive letter may stand
+    before the first slash: Git Bash hands Python D:/run/evidence for /d/run/evidence."""
     parts = key.split("/")
-    if parts[0] != "":
+    if parts[0] != "" and not (windows and re.match(r"[A-Za-z]:\Z", parts[0])):
         return False
     parts = parts[1:]
     if parts and parts[-1] == "*":
         parts = parts[:-1]
     return len(parts) >= 2 and all(p not in (".", "..") and _SEGMENT.match(p) for p in parts)
+
+
+def _evidence_rule(evidence, windows=os.name == "nt"):
+    """The one external_directory key that names the evidence directory, with forward slashes on Windows as
+    freeze-target.sh writes it (os.path.abspath answers D:\\run\\evidence there)."""
+    if windows:
+        return ntpath.normpath(ntpath.abspath(evidence)).replace("\\", "/") + "/*"
+    return os.path.normpath(os.path.abspath(evidence)) + "/*"
 
 
 def _rules(rule, allowed):
@@ -163,7 +173,7 @@ def _problem(target, evidence, target_real, walk_error):
     if evidence is not None:
         if read == "deny":
             return "%s: permission.read must allow the evidence files" % path
-        expected = os.path.normpath(os.path.abspath(evidence)) + "/*"
+        expected = _evidence_rule(evidence)
         if not _literal_path(expected) or external != {"*": "deny", expected: "allow"} or list(external)[0] != "*":
             return "%s: external_directory must allow only evidence directory %s" % (path, expected)
     why = None if perm.get("bash") in ("deny", {"*": "deny"}) else "must be deny or {\"*\": \"deny\"}"
@@ -176,6 +186,33 @@ def _problem(target, evidence, target_real, walk_error):
         if os.environ[var] and (var.startswith(("OPENCODE_CONFIG", "OPENCODE_DISABLE")) or var == "OPENCODE_PERMISSION"):
             return "%s is set and changes which config opencode reads; unset it for the review leg" % var
     return None
+
+
+def _plain(name, windows):
+    """One spelling of a logged path. Windows: C:\\Users\\u, C:/Users/u and Git Bash's /c/Users/u are the same, in any
+    case. `..` is resolved by text on both, so a path cannot leave a directory and still start with its name."""
+    if not windows:
+        return os.path.normpath(name)
+    drive = re.match(r"([A-Za-z]):[\\/]|/([A-Za-z])/", name)
+    if drive:
+        name = (drive.group(1) or drive.group(2)) + ":/" + name[3:]
+    return ntpath.normpath(re.sub(r"[\\/]+", "/", name)).replace("\\", "/").lower()
+
+
+def _is_windows(path):
+    return bool(re.match(r"[A-Za-z]:[\\/]", path))
+
+
+def is_opencode_config(path):
+    """Does a path opencode logged lie at or below some `.config/opencode`? Read as a Windows path on every system:
+    either slash, any case, with or without a drive -- one match too many only fails a leg."""
+    return "/.config/opencode/" in _plain(path, True) + "/"
+
+
+def inside(path, directory):
+    """Is `path`, as opencode logged it, `directory` or below it?"""
+    windows = _is_windows(path) or _is_windows(directory)
+    return (_plain(path, windows) + "/").startswith(_plain(directory, windows) + "/")
 
 
 def home_problem(home):
@@ -208,6 +245,10 @@ def main(argv):
     why = problem(args[0], args[1] if len(args) == 2 else None)
     if not why and home is not None:
         why = home_problem(home)
+        if why:
+            print("check-opencode-lockdown: %s\n  the lock-down config is fine; use a new $RUN_DIR for this leg (or empty "
+                  "that directory, once you know what wrote there)" % why, file=sys.stderr)
+            return 1
     if why:
         print("check-opencode-lockdown: %s\n  without it the leg runs as the build agent with tools potentially open; "
               "write the lock-down config first: %s" % (why, TEMPLATE), file=sys.stderr)

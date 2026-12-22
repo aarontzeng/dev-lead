@@ -85,8 +85,9 @@ The helper exits nonzero on a remote-ref delta, and `|| exit 1` makes that
 failure terminal for this handoff. Do not replace it with a second snapshot
 and a raw `diff`, which can be noticed but accidentally continued past.
 The log check also fails the handoff when `Hook blocked with message` stands
-anywhere in the JSON (`errorMessage` or `result`), even if the CLI exited
-successfully. It cannot tell one blocked call from all of them: read
+anywhere in `impl.json`, even if the CLI exited successfully, and when no
+object in it is a delivered report (a `result` string, a `request_id`,
+`subtype` `success`, not `is_error`). It cannot tell one blocked call from all of them: read
 `impl.json` and the diff, and report the run as FAILED unless the work is
 there. An empty diff is not evidence of a successful implementation.
 

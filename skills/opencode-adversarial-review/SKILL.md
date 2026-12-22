@@ -280,7 +280,8 @@ those tools from the model, but the servers ran. Standalone under an empty HOME
 loads none of it (the XDG data, cache and state directories stay yours: auth and the model cache).
 [`leg-log-check.sh opencode`](../../scripts/leg-log-check.sh) fails a log line whose message begins with `mcp`, or a
 watched `.config/opencode` that is not the run's own `opencode-home` -- a backstop, not a proof: a user layer
-under a custom XDG_CONFIG_HOME, or a path with a space, is not recognised. Not covered: anything else on the host that uses
+under a custom XDG_CONFIG_HOME is not recognised. It also fails a leg whose `opencode-home` holds a file after the run
+(a leg leaves only empty directories there): keep your own files out of it, and rerun with a new `$RUN_DIR`. Not covered: anything else on the host that uses
 the shared service -- the SITL-bench gerrit-patrol attaches to it, and is the
 owner's scheduled tool, left as it is.
 

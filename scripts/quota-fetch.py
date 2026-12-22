@@ -15,7 +15,8 @@ cache is missing or older than its TTL.
           GET https://api.anthropic.com/api/oauth/usage; only its five_hour /
           seven_day / seven_day_* windows (utilization, resets_at) are stored,
           which is what collect_claude reads.
-  cursor  the Cursor login's access token: ~/.config/cursor/auth.json
+  cursor  the Cursor login's access token: the macOS Keychain item
+          "cursor-access-token" (cursor-agent 2026.12 on), ~/.config/cursor/auth.json
           (cursor-agent) or the Cursor IDE's state.vscdb.
           Connect RPCs GetSandUsageStatus / GetPlanInfo / GetCurrentPeriodUsage;
           stored as {"schema": 2, "unified": ..., "weekly_pct", "weekly_reset", "plan"},
@@ -212,6 +213,15 @@ def _cursor_state_db():
 
 
 def _cursor_token():
+    if sys.platform == "darwin":
+        try:
+            env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_OAUTH_TOKEN"}
+            tok = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", "cursor-access-token", "-w"],
+                                 capture_output=True, text=True, timeout=10, check=False, env=env).stdout.strip()
+            if tok:
+                return tok
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
     if IS_WINDOWS:
         # the same places, in the same order, as aadev's cursor statusline.ps1 looks
         env = os.environ.get
@@ -247,7 +257,8 @@ def _cursor_token():
                 return row[0]
         except Exception:                         # noqa: BLE001 -- any sqlite failure is "not found here"
             pass
-    raise FetchError("no Cursor login found (cursor auth.json or the Cursor IDE's state.vscdb)")
+    raise FetchError("no Cursor login found (%scursor auth.json or the Cursor IDE's state.vscdb)"
+                     % ("the Keychain, " if sys.platform == "darwin" else ""))
 
 
 def _number(value):
