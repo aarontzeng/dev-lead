@@ -450,3 +450,210 @@ test('only the five hour window can read idle', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /idle/ })).toBeUndefined()
   await ui.unmount()
 })
+
+// One window per reading, one reading per poll: [source time, used percent, extra window fields, extra record
+// fields, the time it is drawn when that is later than the source's].
+type Reading = [string, number, object?, object?, string?]
+const burnShown = async ($: any, on: any, readings: Reading[]): Promise<string[]> => {
+  let now = 0
+  // the polls run on the mocked clock, the time of day is the reading's
+  const onDay = (event: string, hook: unknown) => on(event, event === 'clock.now' ? () => ({ value: now }) : hook)
+  const w = world(onDay, n => {
+    const [at, used_pct, win, rec, drawn] = readings[Math.min(n, readings.length) - 1]!
+    now = Date.parse(drawn ?? at)
+    return ok(JSON.stringify({
+      generated_at: at,
+      records: [{
+        source: 'claude', pool_id: 'claude:subscription', family: 'Claude', freshness: 'fresh', source_updated_at: at, ...rec,
+        windows: [{
+          kind: 'weekly', duration_minutes: 10080, used_pct, resets_at: '2030-01-08T00:00:00Z', limit_state: 'available', ...win,
+        }],
+      }],
+    }))
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const shown: string[] = []
+  for (let i = 0; i < readings.length; i++) {
+    if (i > 0) await w.clock.advance(60_000)
+    const line = await ui.find({ type: 'Text', text: /%\/h/ })
+    shown.push(line ? String((line as any).text).trim() : '')
+  }
+  await ui.unmount()
+  return shown
+}
+const FIVE = { kind: 'five_hour', duration_minutes: 300, resets_at: '2030-01-02T05:00:00Z' }
+
+test('the pace is the average since the window began until this session has measured long enough', async ($, on) => {
+  const shown = await burnShown($, on, [
+    ['2030-01-02T00:00:00Z', 24],        // 24 % in 24 h, 76 h left: 01/05 04:00 UTC
+    ['2030-01-02T00:59:00Z', 29],        // 59 minutes are too short for a weekly window
+    ['2030-01-02T01:00:00Z', 28.4],      // and 4.4 % are too little, for figures that may be whole numbers
+    ['2030-01-02T01:01:00Z', 29.1],      // 5.1 % in 61 minutes, out 14 h later
+  ])
+  expect(shown[0]).toMatch(/^~1\.0%\/h · out 01\/0/)
+  expect(shown[1]).toMatch(/^~1\.2%\/h/)
+  expect(shown[2]).toMatch(/^~1\.1%\/h/)
+  expect(shown[3]).toMatch(/^5\.0%\/h · out 01\/0[23] /)
+})
+
+test('a window that ends before it is used up lasts to the reset', async ($, on) => {
+  const shown = await burnShown($, on, [['2030-01-02T00:00:00Z', 10], ['2030-01-02T03:00:00Z', 10.1]])
+  expect(shown[0]).toBe('~0.4%/h · lasts to reset')
+  expect(shown[1]).toBe('<0.1%/h · lasts to reset')
+})
+
+test('a 5h window measures over its last hour, from ten minutes on', async ($, on) => {
+  const shown = await burnShown($, on, [
+    ['2030-01-02T01:00:00Z', 0, FIVE],
+    ['2030-01-02T01:09:00Z', 3, FIVE],   // still the average: 3 % in 69 min
+    ['2030-01-02T01:10:00Z', 30, FIVE],  // 30 % in 10 min
+    ['2030-01-02T02:10:00Z', 32, FIVE],  // the first two are out of the hour: 2 % in 60 min
+  ])
+  expect(shown[0]).toBe('')
+  expect(shown[1]).toMatch(/^~2\.6%\/h/)
+  expect(shown[2]).toMatch(/^180\.0%\/h/)
+  expect(shown[3]).toBe('2.0%/h · lasts to reset')
+})
+
+test('a new window starts its own measurement', async ($, on) => {
+  const next = { resets_at: '2030-01-15T00:00:00Z' }
+  const shown = await burnShown($, on, [
+    ['2030-01-07T20:00:00Z', 80],
+    ['2030-01-07T23:00:00Z', 86],
+    ['2030-01-08T04:00:00Z', 90, next],  // more used than before, but another reset
+    ['2030-01-08T05:00:00Z', 5, next],   // the same reset with a lower figure
+    ['2030-01-08T09:00:00Z', 9, next],   // measured from the 5 % on, not from the 90 %
+  ])
+  expect(shown[1]).toMatch(/^2\.0%\/h/)
+  expect(shown[2]).toMatch(/^~22\.5%\/h/)
+  expect(shown[3]).toMatch(/^~1\.0%\/h/)
+  expect(shown[4]).toMatch(/^1\.0%\/h/)
+})
+
+test('one point more is not a pace until half of the time is over', async ($, on) => {
+  const shown = await burnShown($, on, [
+    ['2030-01-02T00:00:00Z', 24], ['2030-01-02T01:00:00Z', 25], ['2030-01-02T02:59:00Z', 25], ['2030-01-02T03:00:00Z', 25],
+  ])
+  expect(shown[1]).toMatch(/^~1\.0%\/h/)
+  expect(shown[2]).toMatch(/^~0\.9%\/h/)
+  expect(shown[3]).toMatch(/^0\.3%\/h/)
+})
+
+test('a small correction, an older reading and a repeated one keep the measurement', async ($, on) => {
+  const shown = await burnShown($, on, [
+    ['2030-01-02T01:00:00Z', 20, FIVE],
+    ['2030-01-02T01:30:00Z', 30, FIVE],
+    ['2030-01-02T01:05:00Z', 31, FIVE],     // another writer's older cache: ignored
+    ['2030-01-02T01:30:00Z', 30, FIVE],
+    ['2030-01-02T01:40:00Z', 29.9, FIVE],   // corrected down by a tenth
+    ['2030-01-02T01:50:00Z', 35, FIVE],     // still 15 % in 50 min, not 5.1 % in 10
+  ])
+  expect(shown[1]).toMatch(/^20\.0%\/h/)
+  expect(shown[2]).toBe('')               // 31 % is on the line above, and is not what was measured
+  expect(shown[3]).toBe(shown[1]!)
+  expect(shown[5]).toMatch(/^18\.0%\/h/)
+})
+
+test('a drop starts the measurement anew, also when it lands just above an older figure', async ($, on) => {
+  const shown = await burnShown($, on, [
+    ['2030-01-02T01:00:00Z', 20, FIVE], ['2030-01-02T01:10:00Z', 80, FIVE],
+    ['2030-01-02T01:20:00Z', 21, FIVE], ['2030-01-02T01:30:00Z', 27, FIVE],
+  ])
+  expect(shown[3]).toMatch(/^36\.0%\/h/)
+})
+
+test('a reset that keeps moving leaves the readings of the old one behind', async ($, on) => {
+  const until = (hhmm: string) => ({ ...FIVE, resets_at: `2030-01-02T${hhmm}:00Z` })
+  const shown = await burnShown($, on, [
+    ['2030-01-02T01:00:00Z', 10, until('05:00')],
+    ['2030-01-02T01:10:00Z', 20, until('05:05')],
+    ['2030-01-02T01:20:00Z', 30, until('05:10')],
+    ['2030-01-02T01:30:00Z', 31, until('05:15')],   // 11 % in the 20 min since the second one
+  ])
+  expect(shown[2]).toMatch(/^60\.0%\/h/)
+  expect(shown[3]).toMatch(/^33\.0%\/h/)
+})
+
+test('a forecast that has passed is not shown', async ($, on) => {
+  const shown = await burnShown($, on, [
+    ['2030-01-02T01:00:00Z', 80, FIVE],
+    ['2030-01-02T01:10:00Z', 90, FIVE],                                  // used up at 01:20
+    ['2030-01-02T01:10:00Z', 90, FIVE, {}, '2030-01-02T01:19:00Z'],
+    ['2030-01-02T01:10:00Z', 90, FIVE, {}, '2030-01-02T01:20:00Z'],
+  ])
+  expect(shown[1]).toMatch(/^60\.0%\/h · out /)
+  expect(shown[2]).toBe(shown[1]!)
+  expect(shown[3]).toBe('')
+})
+
+test('a quota run that lost to a newer one leaves no reading behind', async ($, on) => {
+  const doc = (at: string, used_pct: number) => ok(JSON.stringify({
+    generated_at: at,
+    records: [{ source: 'claude', pool_id: 'p', family: 'Claude', freshness: 'fresh', source_updated_at: at,
+      windows: [{ ...FIVE, used_pct, limit_state: 'available' }] }],
+  }))
+  const w = world(on, async n => {
+    if (n === 1) {
+      await w.clock.sleep(1_000_000)                 // replaced after four skipped ticks, answers long after
+      return doc('2030-01-02T02:50:00Z', 90)          // from a cache renewed since
+    }
+    return doc(n === 2 ? '2030-01-02T01:00:00Z' : '2030-01-02T02:20:00Z', n === 2 ? 20 : 50)
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await w.clock.advance(1_100_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /50%/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /~21\.4%\/h/ })).toBeDefined()   // 50 % in the 140 min since it began
+  await ui.unmount()
+})
+
+test('no pace without a trusted, moving figure', async ($, on) => {
+  const none: Reading[] = [
+    ['2030-01-01T01:30:00Z', 24, { resets_at: '2030-01-08T01:00:00Z' }],   // the window began half an hour ago
+    ['2030-01-02T00:00:00Z', 24, {}, { freshness: 'stale' }],
+    ['2030-01-02T00:01:00Z', 24, { limit_state: 'unknown' }],
+    ['2030-01-02T00:02:00Z', 100],
+    ['2030-01-02T00:04:00Z', 24, { kind: 'monthly', duration_minutes: null }],
+    ['2030-01-02T03:04:00Z', 24, { kind: 'monthly', duration_minutes: null }],   // measured, and nothing was used
+    // a reset just behind the source's clock, and no length: not a window that began at its own reset
+    ['2030-01-02T04:00:00Z', 24, { kind: 'other', duration_minutes: null, resets_at: '2030-01-02T02:00:00Z' }],
+  ]
+  expect(JSON.stringify(await burnShown($, on, none))).toBe(JSON.stringify(none.map(() => '')))
+})
+
+test('with no source time the reading is as old as the snapshot says', async ($, on) => {
+  const seen = (observed_at: string) => ({ source_updated_at: null, observed_at })
+  const length = { duration_minutes: null }
+  const shown = await burnShown($, on, [
+    ['2030-01-02T00:00:00Z', 24, length, seen('2030-01-02T00:00:00Z')],
+    ['2030-01-02T02:00:00Z', 30, length, seen('2030-01-02T02:00:00Z')],
+  ])
+  expect(shown[0]).toBe('')
+  expect(shown[1]).toMatch(/^3\.0%\/h/)
+})
+
+test('every window of every pool has its own pace', async ($, on) => {
+  const w = world(on, n => {
+    const at = `2030-01-02T0${n}:00:00Z`
+    const rec = (pool_id: string, five: number, week: number) => ({
+      source: 'agy', pool_id, family: null, freshness: 'fresh', source_updated_at: at,
+      windows: [
+        { kind: 'five_hour', used_pct: five, resets_at: '2030-01-02T05:00:00Z', limit_state: 'available' },
+        { kind: 'weekly', used_pct: week, resets_at: '2030-01-08T00:00:00Z', limit_state: 'available' },
+      ],
+    })
+    // codex names every length but two "other"
+    const other = (duration_minutes: number, used_pct: number) =>
+      ({ kind: 'other', duration_minutes, used_pct, resets_at: '2030-01-02T05:00:00Z', limit_state: 'available' })
+    const codex = { ...rec('codex:codex', 0, 0), source: 'codex', windows: [other(600, 6 * n), other(720, 7 * n)] }
+    return ok(JSON.stringify({ generated_at: at, records: [codex, rec('agy:gemini', 10 * n, 5 * n), rec('agy:3p', 20 * n, 8 * n)] }))
+  })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await w.clock.advance(61_000)
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  const paces = (await ui.findAll({ type: 'Text', text: /%\/h/ })).map((t: any) => String(t.text).trim().split(' ')[0])
+  expect(JSON.stringify(paces)).toBe(JSON.stringify(['6.0%/h', '7.0%/h', '10.0%/h', '5.0%/h', '20.0%/h', '8.0%/h']))
+  await ui.unmount()
+})

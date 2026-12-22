@@ -11,6 +11,14 @@ An optional Claude Code side pane for dev-lead. It shows:
   taken to mean no 5h window is running (inferred from one observation). A window
   with a number the snapshot marks `unknown` is dimmed, ends in `?` and is never
   marked red.
+  Under a window that is being used up: its pace in percent per hour, and when it
+  is used up at that pace (`out 12/24 03:10`) or `lasts to reset`. The pace is
+  measured from the readings kept in memory (a restart begins anew): the last hour of
+  a 5h window, the last six hours of the others, once they span ten minutes and one hour (three times as
+  long while less than five points were used, because many figures are whole numbers).
+  Until then it is the average since the window began, marked `~`; a window whose
+  length the source does not give (opencode-go's month) shows none before that. A
+  source read from a cache gives a new reading only when that cache is renewed.
 - **Agents**: this session and every peer session `ListAgents` reports, every 15
   seconds (● running, ○ idle, ◆ a session on this machine, ☁ cloud).
 - **dev-lead legs**: the review and implement legs running as this user (adapter,

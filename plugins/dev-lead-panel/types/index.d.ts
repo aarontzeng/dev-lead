@@ -1,5 +1,15 @@
 /** usedPct null: nothing to draw. idle: agy's 3p 5h window, taken to be not running */
-export type QuotaWindow = { kind: string; usedPct: number | null; idle: boolean; resetsAt: string; unsure: boolean }
+export type QuotaWindow = {
+  kind: string
+  usedPct: number | null
+  idle: boolean
+  resetsAt: string
+  unsure: boolean
+  /** null: no pace to show */
+  burn: QuotaBurn | null
+}
+/** percent per hour; measured: from readings of this session, else the window's average. outAt '' : lasts to the reset */
+export type QuotaBurn = { perHour: number; measured: boolean; outAt: string }
 export type QuotaRow = {
   source: string
   family: string

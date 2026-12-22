@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { AgentRow, AgentsView, LegRow, LegsView, QuotaRow, QuotaView } from '../types'
+import type { AgentRow, AgentsView, LegRow, LegsView, QuotaBurn, QuotaRow, QuotaView } from '../types'
 
 const PANE = 'dev-lead-panel'
 const EVERY_MS = 60_000
@@ -53,7 +53,7 @@ const snapshotArgv = (win: boolean): string[] =>
 
 const EMPTY: QuotaView = { rows: [], at: '', error: 'loading…' }
 const view = atom({ plugin: 'dev-lead-panel', key: 'view' } as const, EMPTY, {
-  shape: 'view-3',
+  shape: 'view-4',
 })
 
 const AGENTS_EVERY_MS = 15_000
@@ -140,6 +140,49 @@ const isIdle = (r: any, w: any): boolean =>
   && r.windows.some((o: any) => o.kind === 'weekly' && o.limit_state === 'available'
     && new Date(String(o.resets_at)).getFullYear() >= 2000)
 
+// How fast a window is being used, in percent per hour, and when it is used up at that pace.
+// Measured over the readings of the last hour (5h window) or six (weekly, monthly), once they span a
+// sixth of that. Percentages can be whole numbers, so a change under five points needs half of it.
+// Until then the average since the window began, marked "~". The readings live in memory only.
+const HOUR_MS = 3_600_000
+const RESET_SHIFT_MS = 600_000
+type Reading = { t: number; pct: number; reset: number }
+const readings = new Map<string, Reading[]>()
+
+const burnOf = (r: any, w: any, now: number): QuotaBurn | null => {
+  const t = Date.parse(r.source_updated_at ?? r.observed_at)
+  const reset = Date.parse(w.resets_at)
+  if (r.freshness !== 'fresh' || w.limit_state === 'unknown' || !hasReading(w) || Number.isNaN(t) || Number.isNaN(reset)) return null
+  const pct = Number(w.used_pct)
+  const minutes = Number(w.duration_minutes)
+  const back = (w.kind === 'five_hour' ? 1 : 6) * HOUR_MS
+  const key = [r.source, r.pool_id, r.family, w.kind, minutes].join('|')
+  const old = readings.get(key) ?? []
+  const newest = old[old.length - 1]
+  if (newest && t < newest.t) return null            // another writer's older cache: not the figure measured last
+  // Another reset or a figure that fell is another window, and its readings say nothing about this one.
+  // A provider may move either a little.
+  const list = [
+    ...(newest && newest.pct > pct + 1 ? [] : old)
+      .filter(s => s.t >= t - back && Math.abs(s.reset - reset) <= RESET_SHIFT_MS),
+    { t, pct, reset },
+  ]
+  readings.set(key, list)
+  const first = list[0]!
+  const span = t - first.t
+  const measured = span >= back / 6 && (pct - first.pct >= 5 || span >= back / 2)
+  const age = minutes > 0 ? t - (reset - minutes * 60_000) : 0      // 0: the length is not known
+  if (!measured && age < back / 6) return null
+  const perHour = measured ? (pct - first.pct) / (span / HOUR_MS) : pct / (age / HOUR_MS)
+  const out = t + ((100 - pct) / perHour) * HOUR_MS
+  if (!(perHour > 0) || out <= now) return null      // used up, or an old reading whose forecast has passed
+  return { perHour, measured, outAt: out < reset ? new Date(out).toISOString() : '' }
+}
+
+const burnLabel = (b: QuotaBurn): string =>
+  `${b.measured ? '' : '~'}${b.perHour < 0.1 ? '<0.1' : b.perHour.toFixed(1)}%/h · `
+  + (b.outAt === '' ? 'lasts to reset' : `out ${resetLabel(b.outAt)}`)
+
 // --refresh only starts a CLI whose cache is older than its TTL, so a 60 s poll
 // wakes agy and cursor at most about every 5 minutes and opencode-go about every
 // 15. opencode-go needs opencode 2 with dev-lead's go-usage plugin and
@@ -163,6 +206,8 @@ const refresh = async ($: EngineInterface, tick = false): Promise<boolean> => {
     const win = await isWindows($)
     const run = await $.process.run(snapshotArgv(win), { timeoutMs: 150_000, ...(await childInit($, win)) })
     if (run.exitCode !== 0) throw new Error(run.stderr.slice(0, 120) || `exit ${run.exitCode}`)
+    const now = await $.clock.now()
+    if (seq !== quotaSeq) return true                // overtaken: its figures are not kept either; nothing awaits from here
     const data = JSON.parse(run.stdout)
     const rows: QuotaRow[] = [...(data.records ?? [])]
       .sort((x: any, y: any) => rank(String(x.source)) - rank(String(y.source))
@@ -185,6 +230,7 @@ const refresh = async ($: EngineInterface, tick = false): Promise<boolean> => {
         resetsAt: String(w.resets_at),
         // the snapshot could not vouch for the number (an ended or unreadable reset, a bad status)
         unsure: w.limit_state === 'unknown',
+        burn: burnOf(r, w, now),
       })),
     }))
     if (seq !== quotaSeq) return true
@@ -377,14 +423,17 @@ export const register: Register = (on, options) => {
                   {(LABEL[w.kind] ?? w.kind).padEnd(3)}{w.idle ? 'idle' : 'no reading'}
                 </Text>
               ) : (
-                <Text
-                  dimColor={stale || w.unsure}
-                  color={!stale && !w.unsure && alertPct > 0 && w.usedPct >= alertPct ? 'red' : undefined}
-                >
-                  {(LABEL[w.kind] ?? w.kind).padEnd(3)}
-                  {bar(w.usedPct)} {String(Math.round(w.usedPct)).padStart(3)}%
-                  <Text dimColor> ↻ {resetLabel(w.resetsAt)}{w.unsure ? ' ?' : ''}</Text>
-                </Text>
+                <Box flexDirection="column">
+                  <Text
+                    dimColor={stale || w.unsure}
+                    color={!stale && !w.unsure && alertPct > 0 && w.usedPct >= alertPct ? 'red' : undefined}
+                  >
+                    {(LABEL[w.kind] ?? w.kind).padEnd(3)}
+                    {bar(w.usedPct)} {String(Math.round(w.usedPct)).padStart(3)}%
+                    <Text dimColor> ↻ {resetLabel(w.resetsAt)}{w.unsure ? ' ?' : ''}</Text>
+                  </Text>
+                  {w.burn !== null && <Text dimColor>{'   '}{burnLabel(w.burn)}</Text>}
+                </Box>
               ))}
             </Box>
           )
