@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import roster
-from _common import infer_family, run_git
+from _common import infer_family, program as _program, run_git
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1348,7 +1348,7 @@ def _gerrit_rows(config, *query):
     # ssh read whatever follows as the destination even if a check is skipped.
     if not isinstance(destination, str) or not SSH_DESTINATION.fullmatch(destination):
         raise InputError("gerrit.ssh: must be user@host")
-    command = ["ssh", "-p", str(int(config["gerrit"]["port"])), "--", destination,
+    command = [_program("ssh"), "-p", str(int(config["gerrit"]["port"])), "--", destination,
                "gerrit", "query", "--format=JSON", *query]
     timeout = _timeout(SSH_TIMEOUT_SECS)
     try:
@@ -2408,7 +2408,7 @@ def _bash_argv(script):
     if os.environ.get("EXEPATH"):
         candidates.append(os.path.join(os.environ["EXEPATH"], "bash.exe"))
     try:
-        exec_path = subprocess.run(["git", "--exec-path"], capture_output=True, text=True).stdout.strip()
+        exec_path = subprocess.run([_program("git"), "--exec-path"], capture_output=True, text=True).stdout.strip()
     except OSError:
         exec_path = ""
     if exec_path:

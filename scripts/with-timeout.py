@@ -328,7 +328,9 @@ def stop_tree(proc, first=signal.SIGTERM if os.name != "nt" else None, grace=Non
     if os.name == "nt":
         failed = False
         try:
-            failed = subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=15).returncode != 0
+            # the system's own taskkill, never one planted in the checkout this runs in
+            taskkill = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", "taskkill.exe")
+            failed = subprocess.run([taskkill, "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=15).returncode != 0
         except (OSError, subprocess.SubprocessError):
             failed = True                         # no taskkill, or it hung: fall back to the leader alone
         try:
@@ -410,6 +412,15 @@ def unstopped_note(pids):
             "  %s\n" % ", ".join(str(p) for p in pids))
 
 
+def _windows_program(name):
+    """Windows: the absolute path of the program to start, or None. CreateProcess looks for a bare name in the current
+    directory before PATH, and a leg runs IN the checkout under review: an env.exe, pwsh.exe or codex.exe planted there
+    would run with the lead's rights."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # run with -I, or loaded by path (lint.py, leg-cmd.sh)
+    from _common import windows_exe
+    return windows_exe(name)
+
+
 def main(argv):
     global GRACE
     GRACE = grace_from_env(os.environ.get("WITH_TIMEOUT_GRACE", GRACE), GRACE)
@@ -456,6 +467,13 @@ def main(argv):
     kwargs = {}
     if os.name != "nt":
         kwargs["start_new_session"] = True      # its own process group, so one killpg reaches everything that stays in it
+    else:
+        found = _windows_program(command[0])
+        if found is None:
+            print("with-timeout: cannot start %s: no such .exe on PATH (the current directory, the checkout under review, "
+                  "is not searched)" % command[0], file=sys.stderr)
+            return 127
+        command = [found] + command[1:]
     try:
         proc = subprocess.Popen(command, **kwargs)
     except OSError as exc:

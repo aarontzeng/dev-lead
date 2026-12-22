@@ -39,6 +39,21 @@ set -euo pipefail
 # would kill an interactive caller's shell. Installed first, so a failure
 # before parsing (no lib.sh, no launch data) is covered too; --help exits 0.
 trap 'rc=$?; [ "$rc" -eq 0 ] || echo "{ echo '\''leg-cmd: the launch was refused (see the message above); no leg ran'\'' >&2; false; }"' EXIT
+# Nothing from the current directory, which may be the checkout under review, is run or imported while composing: an empty or
+# relative PATH entry means that directory, and PYTHONPATH often names it (a sitecustomize.py there runs at every start).
+unset PYTHONPATH
+clean_path=$(IFS=:; set -f; for d in $PATH; do case $d in (/*) printf '%s:' "$d" ;; esac; done)
+clean_path=${clean_path%:}
+if [ -z "$clean_path" ]; then      # an empty PATH means the current directory to bash
+  echo "leg-cmd: PATH has no absolute entry: nothing can be composed safely in the checkout under review" >&2
+  exit 1
+fi
+case ":$PATH:" in
+  ":$clean_path:") ;;
+  *) echo "leg-cmd: WARNING: PATH has an empty or relative entry. The printed command runs in the checkout under review, where" \
+       "that entry finds programs of the checkout first: remove it from PATH before you run the command." >&2
+     PATH=$clean_path ;;
+esac
 here=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)
 . "$here/lib.sh"
 HERE=$here
@@ -408,12 +423,16 @@ _WIN_MARGIN = 1500    # units for what the shell variables in the command expand
 def _win_argv_brief_guard(shell_path, rest_of_command):
     # One link in the emitted && chain. shell_path is a shell word this script already quoted. The { } is a single command,
     # and a non-zero exit (too long, or unreadable) stops the chain before the paid CLI.
-    return ('{ python3 %s %s %d || false; }'
+    return ('{ python3 -I %s %s %d || false; }'
             % (shlex.quote(os.path.join(os.environ["HERE"], "argv-size.py")), shell_path,
                len(rest_of_command.encode("utf-16-le")) // 2 + _WIN_MARGIN))
 if windows and r["prompt_delivery"] == "argv" and re.fullmatch(r"[A-Za-z0-9._-]+", cli):
-    import shutil
-    found = shutil.which(cli) or shutil.which(cli + ".cmd") or shutil.which(cli + ".bat")
+    # not shutil.which: on Windows it looks in the current directory first, and a cursor leg is composed IN the
+    # checkout under review, where a planted cursor-agent.cmd or pwsh.exe would be what the lead then runs
+    if os.environ["HERE"] not in sys.path:
+        sys.path.insert(0, os.environ["HERE"])
+    from _common import windows_which
+    found = windows_which(cli, plain=True)
     shim = None
     if found:
         low = found.lower()
@@ -426,19 +445,20 @@ if windows and r["prompt_delivery"] == "argv" and re.fullmatch(r"[A-Za-z0-9._-]+
     if shim:
         found = shim
         ps1 = os.path.splitext(found)[0] + ".ps1"
-        pwsh = shutil.which("pwsh")
+        pwsh = windows_which("pwsh", plain=True)
         if not (os.path.isfile(ps1) and pwsh):
             sys.exit("leg-cmd: %s resolves to %s, and cmd.exe cuts an argument at its first newline, so the "
                      "multi-line prompt would arrive as one line (and still be billed); install PowerShell 7 "
                      "(pwsh) and keep the %s shim beside it, which this launcher then uses instead"
                      % (cli, found, os.path.basename(ps1)))
-        cmd = "pwsh -NoProfile -NonInteractive -File %s %s" % (
-            shlex.quote(ps1), " ".join(_emit(t) for t in argv))
+        pwsh = shlex.quote(pwsh.replace("\\", "/"))
+        cmd = "%s -NoProfile -NonInteractive -File %s %s" % (
+            pwsh, shlex.quote(ps1), " ".join(_emit(t) for t in argv))
     if a == "cursor":
         if shim:
             # a .cmd/.ps1 shim already goes through pwsh: the wrapper clears SHELL and MSYSTEM first
-            cmd = "pwsh -NoProfile -NonInteractive -File %s %s %s" % (
-                shlex.quote(os.path.join(os.environ["HERE"], "cursor-windows.ps1")),
+            cmd = "%s -NoProfile -NonInteractive -File %s %s %s" % (
+                pwsh, shlex.quote(os.path.join(os.environ["HERE"], "cursor-windows.ps1")),
                 shlex.quote(ps1), " ".join(_emit(t) for t in argv))
         else:
             # an extensionless sh file or an .exe is run by Git Bash itself; pwsh cannot run a sh script
@@ -491,7 +511,7 @@ def _resolve_timeout():
     return _data_minutes(t[role], "%s timeout.%s" % (a, role)), "data/launch.json %s %s default" % (a, role)
 _mins, _src = _resolve_timeout()
 if _mins:
-    cmd = "python3 %s %s --label %s --source %s -- %s" % (
+    cmd = "python3 -I %s %s --label %s --source %s -- %s" % (
         shlex.quote(os.path.join(os.environ["HERE"], "with-timeout.py")), _fmt_min(_mins),
         shlex.quote("%s %s %s" % (a, role, os.environ["MODEL"])), shlex.quote(_src), cmd)
     print("# timeout: %s min (%s); raise it for this launch with --timeout <minutes>, 0 for none" % (_fmt_min(_mins), _src),
@@ -510,7 +530,7 @@ if frame:
     # HEAD, and the && stops the paid run.
     # Points settled in earlier rounds ride along when the lead wrote them
     # (review-prompt.py ignores a missing file).
-    builder = "python3 %s --adapter %s --base %s --target %s --rebutted \"$RUN_DIR/rebutted.md\"" % (
+    builder = "python3 -I %s --adapter %s --base %s --target %s --rebutted \"$RUN_DIR/rebutted.md\"" % (
         shlex.quote(os.path.join(os.environ["HERE"], frame)), shlex.quote(a),
         shlex.quote(os.environ.get("BASE", "")), shlex.quote(os.environ.get("TARGET", "")))
     if r.get("prompt_evidence"):
@@ -538,7 +558,7 @@ if frame:
         # opencode's read-only boundary is a file in the target, not a mode; a launch
         # without it runs as the build agent (edit and bash open). Checked when the
         # command RUNS, in the tree the leg will use, and a failure stops the paid run.
-        cmd = "python3 %s %s%s && %s" % (
+        cmd = "python3 -I %s %s%s && %s" % (
             shlex.quote(os.path.join(os.environ["HERE"], "check-opencode-lockdown.py")),
             shlex.quote(os.environ.get("TARGET", "")) + (' "$RUN_DIR/evidence"' if r.get("prompt_evidence") else ""),
             ' --home "$RUN_DIR/opencode-home"' if r.get("isolated_home") else "", cmd)
@@ -769,6 +789,10 @@ delivery = r["prompt_delivery"]
 brief = shlex.quote(os.environ["PROMPT_FILE"]) if delivery == "prompt_file" else BRIEF
 
 pre = []
+if windows:
+    # The leg runs in the checkout under review, and Windows looks for a program there before PATH. This variable (read by
+    # cmd.exe, CreateProcess and node) ends that for the CLI and everything it starts: `git` above all.
+    pre.append("export NoDefaultCurrentDirectoryInExePath=1")
 if delivery != "prompt_file":
     run_dir = os.environ.get("RUN_DIR_ARG", "")
     if run_dir:

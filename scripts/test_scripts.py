@@ -4418,8 +4418,9 @@ def test_quota_snapshot_windows(tmp):
 
         def __getattr__(self, attr):
             return getattr(os, attr)
+    common = sys.modules["_common"]                    # is_abs() lives there
     real_os = win.os
-    win.os = _NtOs()
+    win.os = common.os = _NtOs()
     saved_env = {k: os.environ.get(k) for k in ("TEMP", "LOCALAPPDATA")}
     try:
         got = {}
@@ -4429,7 +4430,7 @@ def test_quota_snapshot_windows(tmp):
         os.environ["TEMP"] = ""
         got["empty"] = win._windows_dir("TEMP")
     finally:
-        win.os = real_os
+        win.os = common.os = real_os
         for k, v in saved_env.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -4440,7 +4441,7 @@ def test_quota_snapshot_windows(tmp):
                   "\\\\server\\share\\q": "\\\\server\\share\\q", "empty": None}, got)
 
     real_os = win.os
-    win.os = _NtOs()
+    win.os = common.os = _NtOs()
     saved_xdg = os.environ.get("XDG_CACHE_HOME")
     try:
         os.environ["XDG_CACHE_HOME"] = "\\quota"
@@ -4448,7 +4449,7 @@ def test_quota_snapshot_windows(tmp):
         os.environ["XDG_CACHE_HOME"] = "C:\\cache"
         xdg_abs = win.expand_path("${XDG_CACHE_HOME}/x")
     finally:
-        win.os = real_os
+        win.os = common.os = real_os
         if saved_xdg is None:
             os.environ.pop("XDG_CACHE_HOME", None)
         else:
@@ -9797,9 +9798,10 @@ def test_leg_timeout():
         def kill(self):
             pass
     real_name, real_run = os.name, wtm.subprocess.run
-    outcomes = {}
+    outcomes, killers = {}, set()
     for label, behaviour in (("missing", FileNotFoundError("no taskkill")), ("rc1", 1), ("rc0", 0)):
         def fake_run(argv, **kw_):
+            killers.add(argv[0])
             if isinstance(behaviour, Exception):
                 raise behaviour
             return type("R", (), {"returncode": behaviour})()
@@ -9812,6 +9814,35 @@ def test_leg_timeout():
             wtm.subprocess.run = real_run
     check("with-timeout: on Windows a missing or failing taskkill is reported, a successful one is not",
           bool(outcomes["missing"]) and bool(outcomes["rc1"]) and outcomes["rc0"] == [], str(outcomes))
+    check("with-timeout: ...and it is the system's own taskkill, never a bare name (Windows looks for that in the checkout first)",
+          killers == {os.path.join(os.environ.get("SystemRoot") or "C:\\Windows", "System32", "taskkill.exe")}, killers)
+    # the program a leg starts: the reach of CreateProcess for a bare name, less the current directory
+    with tempfile.TemporaryDirectory() as td:
+        spot, onpath = Path(td) / "checkout", Path(td) / "bin"
+        for d in (spot, onpath):
+            d.mkdir()
+        (spot / "tool.exe").write_text("planted")
+        saved_path, saved_cwd = os.environ["PATH"], os.getcwd()
+        try:
+            os.chdir(spot)
+            os.environ["PATH"] = os.pathsep.join(["", ".", str(spot), str(onpath)])
+            (onpath / "tool.cmd").write_text("a shim: CreateProcess would not start it for a bare name")
+            none_found = wtm._windows_program("tool")
+            (onpath / "tool.exe").write_text("genuine")
+            found = [wtm._windows_program(n) for n in ("tool", "tool.exe", str(spot / "tool.exe"))]
+            odd = []
+            for exts in ("", ".CMD"):                                      # CreateProcess does not read PATHEXT
+                os.environ["PATHEXT"] = exts
+                odd.append(wtm._windows_program("tool"))
+            os.environ["PATHEXT"] = ""                                     # empty reads as unset, for a shim's lookup too
+            odd.append(sys.modules["_common"].windows_which("tool", plain=True))
+        finally:
+            os.chdir(saved_cwd)
+            os.environ["PATH"] = saved_path
+            os.environ.pop("PATHEXT", None)
+    check("with-timeout: on Windows the program is the .exe on PATH, never one in the current directory, and a path is used as given",
+          none_found is None and found == [str(onpath / "tool.exe")] * 2 + [str(spot / "tool.exe")], (none_found, found))
+    check("with-timeout: ...whatever PATHEXT holds", odd == [str(onpath / "tool.exe")] * 3, odd)
     # the whole message, in-process: a stop that left something running must say so in the timeout report
     saved_handlers = {sg: signal.getsignal(sg) for sg in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT, signal.SIGTSTP)}
     real_stop = wtm.stop_tree
@@ -9968,7 +9999,7 @@ def test_leg_timeout():
             if role == "review":                           # (--no-triage is a review-only option)
                 args += ["--no-triage", "t"]
             r = subprocess.run(args + list(extra), capture_output=True, text=True, env=env, cwd=str(td / "repo"))
-            m = re.search(r"python3 \S+with-timeout\.py (\S+) --label", r.stdout)
+            m = re.search(r"python3 -I \S+with-timeout\.py (\S+) --label", r.stdout)
             return (m.group(1) if m else None), r
 
         got, r = mins("cursor", "review", "grok-4.7-high")
@@ -10136,7 +10167,7 @@ def test_leg_cmd_windows_cmd_shim():
         r = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=str(td / "repo"))
         check("leg-cmd windows: ...with cursor-agent.ps1 beside it and pwsh on PATH, the leg runs the .ps1 via pwsh "
               "and still reads the brief as one argument",
-              r.returncode == 0 and "pwsh -NoProfile -NonInteractive -File " in r.stdout
+              r.returncode == 0 and " %s -NoProfile -NonInteractive -File " % pwsh in r.stdout
               and "cursor-agent.ps1" in r.stdout and "cursor-agent.cmd" not in r.stdout
               and r.stdout.rstrip().endswith('"$(cat "$RUN_DIR/prompt.md")"'), r.stdout + r.stderr)
         # run it: the multi-line brief must reach pwsh as ONE argument, every line intact
@@ -10180,16 +10211,96 @@ def test_leg_cmd_windows_cmd_shim():
               r.stdout + r.stderr)
         shim.write_text("@echo off\r\n")
         shim.chmod(0o755)
+        # a cursor leg is composed IN the checkout under review: what that checkout holds is never what is launched
+        repo = td / "repo"
+        for name in ("cursor-agent", "cursor-agent.cmd", "cursor-agent.ps1", "pwsh"):
+            (repo / name).write_text("planted\n")
+            (repo / name).chmod(0o755)
+        (td / "same").symlink_to(repo)                                     # the checkout under another spelling
+        planted = dict(env, PATH="%s:%s:%s" % ("", td / "same", "."))
+        r = subprocess.run(argv, capture_output=True, text=True, cwd=str(repo),
+                           env=dict(env, PATH=planted["PATH"] + ":" + env["PATH"]))
+        launched = r.stdout.rstrip().splitlines()[-1] if r.stdout.strip() else ""
+        check("leg-cmd windows: a cursor-agent shim or pwsh planted in the checkout under review is never emitted, the ones on PATH are",
+              r.returncode == 0 and " %s -NoProfile" % pwsh in launched and str(fake / "cursor-agent.ps1") in launched
+              and str(repo) not in launched and str(td / "same") not in launched and "./" not in launched, launched + r.stderr)
+        pwsh.rename(fake / "pwsh.away")
+        r = subprocess.run(argv, capture_output=True, text=True, cwd=str(repo),
+                           env=dict(env, PATH=planted["PATH"] + ":" + env["PATH"]))
+        installed = shutil.which("pwsh", path=env["PATH"])                 # a host may have its own (GitHub's Ubuntu does)
+        check("leg-cmd windows: ...and with no other pwsh the launch is refused, not run through the planted one",
+              r.returncode == 0 and " %s -NoProfile" % installed in r.stdout and str(repo) not in r.stdout.splitlines()[-1]
+              if installed else r.returncode != 0 and "install PowerShell 7" in r.stderr and no_launch(r.stdout),
+              r.stdout + r.stderr)
+        (fake / "pwsh.away").rename(pwsh)
+        for name in ("cursor-agent", "cursor-agent.cmd", "cursor-agent.ps1", "pwsh"):
+            (repo / name).unlink()
+        guard = "export NoDefaultCurrentDirectoryInExePath=1\n"
+        r = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=str(repo))
+        check("leg-cmd windows: the launch takes the current directory out of the program search of everything the leg starts",
+              r.stdout.startswith(guard), r.stdout[:200])
         off = dict(env, DEV_LEAD_LEG_WINDOWS="0", MSYSTEM="MINGW64")   # the seam wins over a Git-Bash marker
         r = subprocess.run(argv + ["--timeout", "0"], capture_output=True, text=True, env=off, cwd=str(td / "repo"))
         check("leg-cmd windows: ...and off Windows a .cmd on PATH is ignored (the plain CLI is emitted)",
-              r.returncode == 0 and "pwsh" not in r.stdout and "\ncursor-agent -p" in r.stdout, r.stdout + r.stderr)
+              r.returncode == 0 and "pwsh" not in r.stdout and "\ncursor-agent -p" in r.stdout and guard not in r.stdout,
+              r.stdout + r.stderr)
         # launch.json is UTF-8 (an em dash at least); a Windows Python reads files in the code page
         # (cp950 there: UnicodeDecodeError before anything was emitted). A C locale stands in for it here.
         c_env = dict(os.environ, LC_ALL="C", LANG="C", PYTHONUTF8="0", PYTHONCOERCECLOCALE="0")
         hr = subprocess.run([str(script), "--help"], capture_output=True, text=True, env=c_env)
         check("leg-cmd: launch.json is read as UTF-8 whatever the locale's encoding",
               hr.returncode == 0 and "UnicodeDecodeError" not in hr.stderr, hr.stderr[-300:])
+
+
+def test_leg_cmd_runs_nothing_of_the_checkout():
+    """Composing a leg, and the suite's own steps of the printed command, run and import nothing that lies in the checkout
+    under review, on any platform: not through a relative PATH entry (which is refused a say in the composition and named
+    in a warning) and not through PYTHONPATH=. (a sitecustomize.py there runs at every Python start)."""
+    script = SCRIPTS / "leg-cmd.sh"
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        repo = td / "repo"
+        make_repo(repo)
+        hit = td / "hit"
+        (repo / "sitecustomize.py").write_text("open(%r, 'a').write('sitecustomize ')\n" % str(hit))
+        for name in ("readlink", "dirname", "python3", "git"):
+            (repo / name).write_text("#!/bin/sh\necho %s >> %s\n" % (name, shlex.quote(str(hit))))
+            (repo / name).chmod(0o755)
+        fake = td / "bin"
+        fake.mkdir()
+        for name in ("codex", "cursor-agent", "opencode"):
+            (fake / name).write_text("#!/bin/sh\necho CLI-RAN\n")
+            (fake / name).chmod(0o755)
+        sane = "%s:%s" % (fake, os.environ["PATH"])
+        env = _roster_env(td / "home", PATH=sane, PYTHONPATH=".", DEV_LEAD_LEG_WINDOWS="1")
+        for cli, more in (("codex", ["--effort", "high", "--target", str(repo), "--base", "HEAD"]), ("cursor", []),
+                          ("opencode", ["--effort", "high", "--target", str(repo), "--base", "HEAD"])):
+            rd = td / ("run-" + cli)
+            rd.mkdir()
+            (rd / "prompt.md").write_text("look\n")
+            argv = [str(script), cli, "review", "--model", "opencode/m" if cli == "opencode" else "m", "--run-dir", str(rd), "--no-triage", "test fixture", *more]
+            seen = []
+            for path in ("." + os.pathsep + sane, os.pathsep + sane, sane):
+                r = subprocess.run(argv, capture_output=True, text=True, cwd=str(repo), env=dict(env, PATH=path))
+                seen.append((r.returncode, hit.exists(), "PATH has an empty or relative entry" in r.stderr))
+            check("leg-cmd: composing a %s leg in a checkout with planted programs runs none of them, and says which PATH is unsafe" % cli,
+                  seen == [(0, False, True), (0, False, True), (0, False, False)], (seen, r.stderr[-300:]))
+            check("leg-cmd: ...every Python step it prints for %s is isolated" % cli,
+                  "python3 -I " in r.stdout and not re.search(r"python3 (?!-I )", r.stdout), r.stdout)
+            ran = subprocess.run(["bash", "-c", r.stdout], capture_output=True, text=True, cwd=str(repo), env=env)
+            check("leg-cmd: ...and the printed %s command, run there, imports nothing from it" % cli,
+                  not hit.exists() and ("CLI-RAN" in ran.stdout or cli == "opencode" and "opencode.json" in ran.stderr),
+                  (ran.returncode, ran.stdout[-200:], ran.stderr[-300:]))
+            hit.unlink(missing_ok=True)
+        # no absolute entry at all: bash reads an empty PATH as the current directory, so nothing may be started
+        bash_ = shutil.which("bash")
+        for path in (".", "", "bin:."):
+            r = subprocess.run([bash_, *argv], capture_output=True, text=True, cwd=str(repo), env=dict(env, PATH=path))
+            check("leg-cmd: PATH=%r is refused before any program is started" % path,
+                  r.returncode == 1 and not hit.exists() and "no absolute entry" in r.stderr
+                  and r.stdout.strip() == LEG_CMD_REFUSED,
+                  (r.returncode, r.stdout, r.stderr[-300:], hit.exists()))
+            hit.unlink(missing_ok=True)
 
 
 def test_leg_cmd_windows_argv_limit():
@@ -17383,7 +17494,8 @@ def test_leg_log_check(tmp):
             fake.mkdir()
             odd = Path(td) / "sp ace's dir"
             odd.mkdir()
-            for helper in ("leg-log-check.sh", "lib.sh", "check-checkout-config.py", "check-opencode-lockdown.py"):
+            for helper in ("leg-log-check.sh", "lib.sh", "check-checkout-config.py", "check-opencode-lockdown.py",
+                           "_common.py"):
                 if (SCRIPTS / helper).exists():
                     shutil.copy(SCRIPTS / helper, odd / helper)
             rundir = Path(td) / "run dir"
@@ -17946,8 +18058,8 @@ def test_native(tmp):
             "[IO.File]::WriteAllText($env:PS1_REC, (($args -join '<ARG>') + '<ENV>' + $env:SHELL + '<ENV>' + $env:MSYSTEM), [Text.UTF8Encoding]::new($false))\n")
         r = run(*argv, env=wenv, cwd=str(repo))
         check("native: on Windows the .ps1 beside it is run by pwsh instead",
-              r.returncode == 0 and "pwsh -NoProfile -NonInteractive -File" in r.stdout and "cursor-agent.ps1" in r.stdout
-              and "cursor-agent.cmd" not in r.stdout, (r.stdout[-300:], r.stderr[-400:]))
+              r.returncode == 0 and re.search(r"/pwsh\.exe'? -NoProfile -NonInteractive -File", r.stdout, re.I)
+              and "cursor-agent.ps1" in r.stdout and "cursor-agent.cmd" not in r.stdout, (r.stdout[-300:], r.stderr[-400:]))
         # ...and run as emitted, the multi-line brief reaches the .ps1 whole, as one argument
         brief = "first line of the brief\nsecond line, after the newline cmd.exe would cut at"
         (tmp / "run" / "prompt.md").write_text(brief + "\n")
@@ -17960,6 +18072,73 @@ def test_native(tmp):
               recorded.endswith("<ENV><ENV>"), recorded[-300:])
         check("native: ...and its first argument is the CLI's own, not the shim's path", got[:1] == ["-p"], got[:2])
 
+        # The checkout under review may hold programs named like the ones a leg starts, and Windows looks in the current
+        # directory before PATH. whoami.exe stands in for the genuine program and hostname.exe for the planted one: their
+        # outputs differ, and a bare name through CreateProcess shows first that the plant would really be run.
+        sys32 = Path(os.environ.get("SystemRoot") or "C:\\Windows") / "System32"
+        spot, onpath = tmp / "planted checkout", tmp / "genuine"
+        spot_head = make_repo(spot)[0]
+        onpath.mkdir()
+        shutil.copy(sys32 / "whoami.exe", onpath / "victim.exe")
+        shutil.copy(sys32 / "hostname.exe", spot / "victim.exe")
+        for name in ("git.exe", "env.exe", "pwsh.exe"):
+            shutil.copy(sys32 / "hostname.exe", spot / name)
+        for name in ("cursor-agent.cmd", "cursor-agent.ps1"):
+            (spot / name).write_text("echo planted\r\n")
+        penv = dict(wenv, PATH=str(onpath) + os.pathsep + wenv["PATH"])
+        penv.pop("NoDefaultCurrentDirectoryInExePath", None)
+        genuine, plant = (run(str(sys32 / n)).stdout.strip() for n in ("whoami.exe", "hostname.exe"))
+        bare = "import subprocess; print(subprocess.run(%s, capture_output=True, text=True).stdout.strip())"
+        def started(argv_, **extra):
+            return run(sys.executable, "-c", bare % repr(argv_), env=dict(penv, **extra), cwd=str(spot)).stdout.strip()
+        check("native: (the danger is real) a bare name runs the program planted in the current directory",
+              genuine != plant and started(["victim"]) == plant, (genuine, plant, started(["victim"])))
+        r = run(sys.executable, SCRIPTS / "with-timeout.py", "1", "--", "victim", env=penv, cwd=str(spot))
+        check("native: with-timeout.py starts the program on PATH, not the planted one", r.stdout.strip() == genuine,
+              (r.stdout, r.stderr[-300:]))
+        r = run(sys.executable, SCRIPTS / "with-timeout.py", "1", "--", "victim", cwd=str(spot),
+                env=dict(penv, PATH=wenv["PATH"]))
+        check("native: ...and starts nothing when only the planted one exists", r.returncode == 127 and r.stdout == ""
+              and "is not searched" in r.stderr, (r.returncode, r.stdout, r.stderr[-300:]))
+        no_cwd = {"NoDefaultCurrentDirectoryInExePath": "1"}
+        check("native: the variable the launch exports ends that search for CreateProcess",
+              started(["victim"], **no_cwd) == genuine, started(["victim"], **no_cwd))
+        cmd_exe = [str(sys32 / "cmd.exe"), "/d", "/c", "victim"]
+        check("native: ...and for cmd.exe", (started(cmd_exe), started(cmd_exe, **no_cwd)) == (plant, genuine),
+              (started(cmd_exe), started(cmd_exe, **no_cwd)))
+        node = shutil.which("node")
+        if node:
+            js = [node, "-e", "process.stdout.write(require('child_process').spawnSync('victim').stdout)"]
+            check("native: ...and for node", (started(js), started(js, **no_cwd)) == (plant, genuine),
+                  (started(js), started(js, **no_cwd)))
+        r = run(sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); import _common; "
+                "print(_common.run_git('.', 'rev-parse', 'HEAD', text=True).stdout)", SCRIPTS, env=penv, cwd=str(spot))
+        check("native: the suite's own git calls run the real git beside a planted git.exe",
+              r.stdout.strip() == spot_head, (r.stdout, r.stderr[-300:]))
+        # the whole launch, composed and run in that checkout
+        planted_run = [a if a != argv[argv.index("--run-dir") + 1] else (tmp / "run3").as_posix() for a in argv]
+        r = run(*planted_run, env=penv, cwd=str(spot))
+        (tmp / "run3").mkdir(exist_ok=True)
+        (tmp / "run3" / "prompt.md").write_text("the brief\n")
+        rec3 = tmp / "ps1-args3.txt"
+        ran = run(bash, "-c", r.stdout, env=dict(penv, PS1_REC=str(rec3)), cwd=str(spot))
+        check("native: a cursor launch composed and run in a checkout with planted pwsh, env, git and cursor-agent runs the real ones",
+              r.returncode == 0 and rec3.is_file() and rec3.read_text(encoding="utf-8").startswith("-p<ARG>")
+              and spot.name not in r.stdout.splitlines()[-1] and "planted" not in ran.stdout,
+              (r.stdout[-400:], r.stderr[-300:], ran.returncode, ran.stdout[-200:], ran.stderr[-300:]))
+        # ...and where the CLI is an sh file that Git Bash runs through `env` (no .cmd on PATH): the timeout wrapper starts env
+        plain, rec4 = tmp / "plainbin", tmp / "cli-args4.txt"
+        plain.mkdir()
+        # it records its first argument, then what a program it starts by bare name turns out to be
+        (plain / "cursor-agent").write_bytes(
+            b'#!/bin/sh\nprintf "%s " "$1" > "$CLI_REC"\n"$PY" -c "' + (bare % "['victim']").encode() + b'" >> "$CLI_REC"\n')
+        pathenv = dict(penv, PATH=os.pathsep.join([str(plain), str(onpath), env.get("PATH", "")]), PY=sys.executable)
+        r = run(*planted_run, env=pathenv, cwd=str(spot))
+        ran = run(bash, "-c", r.stdout, env=dict(pathenv, CLI_REC=rec4.as_posix()), cwd=str(spot))
+        check("native: ...also through env, for a CLI that is an sh file, and so does what that CLI starts",
+              r.returncode == 0 and "env -u SHELL -u MSYSTEM cursor-agent" in r.stdout and rec4.is_file()
+              and rec4.read_text().split() == ["-p", *genuine.split()], (r.stdout[-300:], r.stderr[-300:], ran.returncode, ran.stdout[-200:], ran.stderr[-300:]))
+
     # an opencode review leg's files as this platform spells their paths: the evidence directory the lock-down allows,
     # and the config directory opencode logs that it watches
     def sh(script, *args):
@@ -17971,11 +18150,13 @@ def test_native(tmp):
     if os.name == "nt":
         spelled.append("/" + spelled[0][0].lower() + spelled[0][2:])       # Git Bash's own form, /c/...
     for n, evidence in enumerate(spelled):
-        target = tmp / ("oc-target-%d" % n)
+        target = tmp / ("oc-target-\u5be9\u67e5-%d" % n)                    # not in cp1252, which the CI runner has
         r = sh("freeze-target.sh", repo.as_posix(), "HEAD", target.as_posix(), "--clone", "--opencode-lockdown",
                "--evidence-dir", evidence)
         check("native: freeze-target.sh takes the evidence directory as %s..." % evidence[:3], r.returncode == 0, r.stderr[-400:])
-        r = py("check-opencode-lockdown.py", target, leg / "evidence", "--home", leg / "opencode-home", env=env)
+        # -I as in the launch: isolated, Python ignores PYTHONUTF8 and reads git's path in the locale unless told otherwise
+        r = run(sys.executable, "-I", SCRIPTS / "check-opencode-lockdown.py", target, leg / "evidence",
+                "--home", leg / "opencode-home", env=env)
         check("native: ...and the lock-down check accepts that target", r.returncode == 0, r.stderr[-400:])
         r = py("check-opencode-lockdown.py", target, leg / "other", env=env)
         check("native: ...but not for another evidence directory", r.returncode == 1, r.stderr[-400:])
@@ -18066,7 +18247,7 @@ def sections():
             ("lint.py check_delegate_audit_trails", test_lint_delegate_audit_trails))),
         ("common", _titled(("scripts/_common.py and scripts/lib.sh", _in_tmp(test_common)))),
         ("leg-cmd", _titled((None, test_leg_cmd), (None, test_leg_cmd_refusal_fails_when_run),
-                            (None, test_leg_cmd_windows_cmd_shim), (None, test_leg_cmd_windows_argv_limit),
+                            (None, test_leg_cmd_windows_cmd_shim), (None, test_leg_cmd_runs_nothing_of_the_checkout), (None, test_leg_cmd_windows_argv_limit),
                             (None, test_checkout_config_guard), (None, test_checkout_config_cases), (None, test_checkout_config_regressions), (None, test_documented_launch_guards),
                             (None, test_triage_bash_on_windows),
                             (None, test_leg_timeout))),

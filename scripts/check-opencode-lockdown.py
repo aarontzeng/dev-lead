@@ -48,6 +48,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # also when run with -I or loaded by path
+from _common import program  # noqa: E402
+
 TEMPLATE = "skills/opencode-adversarial-review/SKILL.md (the opencode.json block under \"The read-only boundary\")"
 
 READ_RULES = [("*", "allow"), ("*.env", "deny"), ("*.env.*", "deny"), ("*.env.example", "allow")]
@@ -131,9 +134,10 @@ def _problem(target, evidence, target_real, walk_error):
                              parse_constant=lambda value: (_ for _ in ()).throw(ValueError("invalid JSON constant %s" % value)))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         return "cannot read %s: %s" % (path, exc)
-    top = subprocess.run(["git", "-C", target, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-    commit = subprocess.run(["git", "-C", target, "rev-parse", "--verify", "-q", "HEAD^{commit}"],
-                            capture_output=True, text=True)
+    # git writes a path in the file system's encoding: UTF-8 on Windows, where the locale (cp950, cp1252) would misread it
+    top, commit = (subprocess.run([program("git"), "-C", target, "rev-parse", *args], capture_output=True,
+                                  encoding=sys.getfilesystemencoding(), errors="surrogateescape")
+                   for args in (("--show-toplevel",), ("--verify", "-q", "HEAD^{commit}")))
     if top.returncode != 0 or commit.returncode != 0 \
             or os.path.realpath(top.stdout.strip()) != os.path.realpath(target):
         return ("%s is not the root of a git checkout with a commit; opencode reads opencode.json only there "

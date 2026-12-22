@@ -41,7 +41,8 @@ import tempfile
 import sys
 from pathlib import Path
 
-from _common import run_git
+sys.path.insert(0, str(Path(__file__).resolve().parent))      # run with -I, which leaves this directory out
+from _common import run_git  # noqa: E402
 
 SKILLS = Path(__file__).resolve().parent.parent / "skills"
 

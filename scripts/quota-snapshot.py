@@ -91,9 +91,9 @@ import threading
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
-from _common import ROOT, declared_version
+from _common import ROOT, declared_version, is_abs as _is_abs, windows_which as _windows_which
 
 try:
     import fcntl
@@ -244,12 +244,6 @@ def _not_ours(st):
     """True when `st` belongs to another user. Windows has no uid (st_uid is always 0 there), so
     nothing is ever refused on that ground: the owner checks are a POSIX defence only."""
     return hasattr(os, "geteuid") and st.st_uid != os.geteuid()
-
-
-def _is_abs(value):
-    """os.path.isabs(), except that on Windows a drive or a UNC share is required: before Python 3.13
-    isabs() is also true for \\quota, which depends on the current drive."""
-    return PureWindowsPath(value).is_absolute() if os.name == "nt" else os.path.isabs(value)
 
 
 def _windows_dir(name):
@@ -2018,34 +2012,6 @@ class _ThreadLineReader:
                 self.ended = chunk
             else:
                 self.buf += chunk
-
-
-def _windows_which(name):
-    """The absolute path of `name` found in the PATH directories with the PATHEXT extensions (codex is a
-    codex.cmd shim there and Popen searches neither), or None. The current directory is never searched
-    (shutil.which does that first on Windows, and so does CreateProcess for a bare name): an empty or
-    relative PATH entry and the current directory itself are skipped, and the caller always starts the
-    returned absolute path, never the bare name. A name with a directory part is the caller's own choice
-    and is used as given."""
-    if os.path.dirname(name):
-        return name
-    here = os.getcwd()
-    exts = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
-    # a name that already carries a PATHEXT extension is looked for as it is, as shutil.which does
-    candidates = [name] if os.path.splitext(name)[1].upper() in [e.upper() for e in exts] else [name + e for e in exts]
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not _is_abs(entry):                   # "" and "." are not absolute
-            continue
-        try:
-            if os.path.samefile(entry, here):    # the same directory under another spelling (a junction, 8.3, \\?\)
-                continue
-        except OSError:
-            continue                             # an entry that cannot be opened has nothing to start
-        for candidate in candidates:
-            full = os.path.join(entry, candidate)
-            if os.path.isfile(full):
-                return full
-    return None
 
 
 def _send(proc, message):
