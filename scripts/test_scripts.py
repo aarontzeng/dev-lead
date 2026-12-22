@@ -10151,6 +10151,8 @@ def test_leg_cmd_windows_cmd_shim():
               ran.returncode == 0 and got and got[-1].decode() == brief.rstrip("\n")
               and got[:3] == [b"-NoProfile", b"-NonInteractive", b"-File"], (ran.stderr, got))
         wrapper = SCRIPTS / "cursor-windows.ps1"
+        check("leg-cmd windows: ...the wrapper first, then the shim it starts, then the CLI's own arguments",
+              [os.path.basename(a.decode()) for a in got[3:5]] == [wrapper.name, "cursor-agent.ps1"] and got[5:6] == [b"-p"], got[3:6])
         check("leg-cmd windows: cursor uses a PowerShell wrapper that removes inherited shell markers",
               str(wrapper) in r.stdout and wrapper.is_file()
               and all(('Remove-Item Env:' + name) in wrapper.read_text() for name in ("SHELL", "MSYSTEM")),
@@ -17317,6 +17319,8 @@ def test_leg_log_check(tmp):
          'jetski: no output produced \u2014 x\n## Claim 1 -- HOLDS\n', 0),
         ("agy's own denial line", "agy",
          'permission check failed for command "node -e 1": user denied permission to run command\n' * 8, 1),
+        ("agy's own denial line for an unsandboxed call", "agy",
+         'permission check failed for unsandboxed command "node -e 1": user denied permission\n' * 8, 1),
         ("a real report", "opencode", "timestamp=1 INFO x\n" + report + "exit=0\n", 0),
         ("a real report quoting errors and trace markers", "agy",
          "\u2717 Error: TypeError at x.js:3 is unhandled -- BROKEN\n\u2192 fix it\n$VAR unquoted\n", 0),
@@ -17438,8 +17442,9 @@ def test_leg_log_check(tmp):
     r = run(script, "codex", logs["timeout mid tool loop"])
     check("leg-log-check: ...only for opencode, whose log the loop line comes from",
           r.returncode == 1 and "tool-loop" not in r.stderr, r.stderr)
-    r = run(script, "agy", logs["agy's own denial line"])
-    check("leg-log-check: the agy denial is named as the cause", "refused" in r.stderr, r.stderr)
+    for name in ("agy's own denial line", "agy's own denial line for an unsandboxed call"):
+        r = run(script, "agy", logs[name])
+        check("leg-log-check: the agy denial is named as the cause (%s)" % name, "refused" in r.stderr, r.stderr)
     r = run(script, "agy", logs["agy 1.4.2's empty-answer line (a denied tool call)"])
     check("leg-log-check: agy's empty-answer line is named as the cause", "refused" in r.stderr and "jetski" in r.stderr,
           r.stderr)
@@ -17953,6 +17958,7 @@ def test_native(tmp):
               ran.returncode == 0 and got[-1:] == [brief], (ran.returncode, got[-2:], ran.stderr[-400:]))
         check("native: Windows cursor receives neither inherited SHELL nor MSYSTEM",
               recorded.endswith("<ENV><ENV>"), recorded[-300:])
+        check("native: ...and its first argument is the CLI's own, not the shim's path", got[:1] == ["-p"], got[:2])
 
     # an opencode review leg's files as this platform spells their paths: the evidence directory the lock-down allows,
     # and the config directory opencode logs that it watches

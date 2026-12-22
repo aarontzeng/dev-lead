@@ -145,6 +145,18 @@ Role-specific choices:
   runners, `grep`/`rg`/`head`/`tail`/`wc`), say anything else — `ls`, `cat`,
   `sed`, `find`, `npx`, pipes — kills the run, and put file names in the brief
   instead of telling the delegate how to discover them.
+- **For a model of agy's Claude pool, give every place as file and line, and
+  forbid subagents.** That session has no search tool, only `read_file` and
+  `edit_file`. Measured 2026-12-22 (agy 1.6.1, `claude-sonnet-5-5-medium`, a
+  one-entry change in an 18,000-line file, `--settings` allowing file reads and
+  writes in the worktree and no command): told to "find the entry named X", it
+  sampled the file, then handed the search to a subagent, which ran `grep` in
+  a shell although it was told "no shell"; that was denied, and the run ended
+  with `Waiting for the subagent.`, status SUCCESS, `denied_actions` naming
+  `command`, no edit, 50k tokens. The same task with the line numbers in the brief and
+  "never start a subagent" was done correctly in 14 s and 25k tokens. So
+  `grep` before dispatch, and with `--output-format json` read
+  `denied_actions` before the report.
 - **Tests: PIN the exact command, because only the allow-listed spellings
   exist.** Any other spelling (`.venv/bin/pytest`, `uv run pytest`,
   `make test`) is auto-denied and **kills the whole run with zero output** —
