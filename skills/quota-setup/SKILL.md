@@ -25,7 +25,8 @@ python3 "$DEV_LEAD/scripts/quota-setup.py"
      will read this host's Claude Code / Cursor login and ask that vendor's
      usage endpoint every few minutes while the pane is open. The token goes
      only to the vendor's own endpoint and is never written anywhere.
-   - `agy install` sets agy's status line (agy had none).
+   - `agy install` sets agy's status line (agy had none). `agy requote` rewrites
+     the line an older setup wrote, whose path breaks at a space or an apostrophe.
    - `opencode-go install` copies the Go usage plugin into opencode's plugins.
 2. **Ask before applying.** Only on the user's yes, run it again with
    `--apply` and show what it printed (`done:` lines, backups).

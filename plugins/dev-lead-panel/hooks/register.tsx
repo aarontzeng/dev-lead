@@ -220,6 +220,8 @@ const refresh = async ($: EngineInterface, tick = false): Promise<boolean> => {
       freshness: String(r.freshness),
       status: String(r.read_status ?? ''),
       problem: Array.isArray(r.problems) && r.problems.length ? String(r.problems[0]) : '',
+      failed: String((Array.isArray(r.problems) ? r.problems : [])
+        .find((p: unknown) => /^latest read attempt failed/.test(String(p))) ?? ''),
       // any of its problems, not the first: a failed refresh is listed before the missing cache
       noCache: r.read_status === 'missing'
         && Array.isArray(r.problems) && r.problems.some((p: unknown) => /cache file does not exist/.test(String(p))),
@@ -411,7 +413,8 @@ export const register: Register = (on, options) => {
           // "no cache at all" is a setup problem, not old data: say so, and how to fix it
           // (a missing codex binary is also 'missing', and setup cannot fix that: it shows its own problem)
           const missing = r.noCache
-          const hint = missing ? 'no cache on this host: run /dev-lead:quota-setup' : stale ? r.problem : ''
+          // a failed read is said first: under a reading that is still fresh too, and before any other problem of an old one
+          const hint = missing ? 'no cache on this host: run /dev-lead:quota-setup' : r.failed || (stale ? r.problem : '')
           return (
             <Box flexDirection="column" marginTop={1}>
               <Text bold dimColor={stale}>

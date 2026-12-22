@@ -18,6 +18,8 @@ export type QuotaRow = {
   status: string
   /** the record's first problem, shown under a row that is not fresh */
   problem: string
+  /** the read after the last good one failed; '' when it did not */
+  failed: string
   /** a cache source with no cache file at all (setup can fix it; a missing codex binary is not this) */
   noCache: boolean
   windows: QuotaWindow[]

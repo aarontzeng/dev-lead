@@ -48,11 +48,13 @@ if [ -z "$clean_path" ]; then      # an empty PATH means the current directory t
   echo "leg-cmd: PATH has no absolute entry: nothing can be composed safely in the checkout under review" >&2
   exit 1
 fi
+path_line=''                       # set when PATH is unsafe: the launch then runs in a subshell that starts with it
 case ":$PATH:" in
   ":$clean_path:") ;;
   *) echo "leg-cmd: WARNING: PATH has an empty or relative entry. The printed command runs in the checkout under review, where" \
-       "that entry finds programs of the checkout first: remove it from PATH before you run the command." >&2
-     PATH=$clean_path ;;
+       "that entry finds programs of the checkout first: the command sets PATH without it. Remove it from your own PATH too." >&2
+     PATH=$clean_path
+     path_line=$(printf 'export PATH=%q' "$clean_path") ;;
 esac
 here=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")")" && pwd)
 . "$here/lib.sh"
@@ -132,9 +134,11 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$MODEL" ] || die "--model is required (there is no safe default; the model IS the cross-family accounting decision)"
 
+# Git Bash would rewrite the paths in PATH_LINE for the Windows Python; bash runs that line, so it stays as it is.
 ADAPTER="$ADAPTER" ROLE="$ROLE" MODEL="$MODEL" EFFORT="$EFFORT" TARGET="$TARGET" \
 BASE="$BASE" PROMPT_FILE="$PROMPT_FILE" RUN_DIR_ARG="$RUN_DIR_ARG" HEAD="$HEAD" NO_TRIAGE="$NO_TRIAGE" \
 HEAD_GIVEN="$HEAD_GIVEN" NO_TRIAGE_GIVEN="$NO_TRIAGE_GIVEN" TIMEOUT="$TIMEOUT" TIMEOUT_GIVEN="$TIMEOUT_GIVEN" \
+MSYS2_ENV_CONV_EXCL="PATH_LINE${MSYS2_ENV_CONV_EXCL:+;$MSYS2_ENV_CONV_EXCL}" PATH_LINE="$path_line" \
 CHECK="$CHECK" ALLOW_CONFIG="$ALLOW_CONFIG" DATA="$DATA" ADD_DIRS="$ADD_DIRS" ALLOW_BASH="$ALLOW_BASH" HERE="$HERE" python3 -c 'import sys; sys.path.pop(0); exec(sys.stdin.buffer.read())' <<'PY'
 import json, os, re, shlex, sys
 
@@ -816,6 +820,11 @@ if delivery == "prompt_file":
 else:
     guard = 'test -n "$RUN_DIR" && test -s %s' % brief
     why = "RUN_DIR unset, or brief empty/missing:"
+# In a subshell with the guards: under eval the caller's own PATH stays as it is. The exports above stay outside, the
+# caller reads $RUN_DIR afterwards; the closing parenthesis is on the last line, which stays the launch.
+path_line = os.environ.get("PATH_LINE")
+if path_line:
+    pre.append("( " + path_line)
 pre.append("%s || { echo 'leg-cmd: %s' %s >&2; false; } &&" % (guard, why, brief))
 if os.environ.get("ALLOW_CONFIG") == "1" and a not in ("cursor", "codex", "opencode"):
     sys.exit("leg-cmd: %s does not take --allow-checkout-config: it has no checkout configuration check" % a)
@@ -829,7 +838,7 @@ if a in ("cursor", "codex", "opencode") and os.environ.get("ALLOW_CONFIG") != "1
 if windows and delivery == "argv" and not frame:
     pre.append(_win_argv_brief_guard(BRIEF, cmd) + " &&")
 print("\n".join(pre))
-print(cmd)
+print(cmd + " )" if path_line else cmd)
 
 if os.environ.get("CHECK") == "1":
     print("# --check: verify the model string yourself, e.g. "

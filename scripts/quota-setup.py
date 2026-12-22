@@ -13,7 +13,9 @@ Without --apply it only prints the plan. With --apply it does it:
   agy          when agy is on PATH: its status line is set to dev-lead's
                agy-statusline.py (copied to ~/.config/dev-lead/, a stable path),
                but ONLY when agy has no status line yet -- a person's own is never
-               replaced, the plan says what it has to write instead. And
+               replaced, the plan says what it has to write instead (dev-lead's
+               own line from before 0.6.155 is rewritten when its path needs
+               quoting). And
                "refresh": "tmux_spawn" when tmux is there.
   opencode-go  when opencode is on PATH: the Go usage plugin is installed with
                install-opencode-go-usage.sh unless ~/.config/opencode/plugins/go-usage
@@ -33,6 +35,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -88,6 +91,27 @@ def _read_json(path):
     if not isinstance(doc, dict):
         raise ValueError("%s is not a JSON object" % path)
     return doc
+
+
+def _shell_word(path):
+    """The path as one word of a command line: a home directory may have a space in it."""
+    s = str(path)
+    if os.name == "nt":                           # cmd.exe takes single quotes as part of the name
+        return '"%s"' % s if " " in s else s
+    return shlex.quote(s)
+
+
+def _own_agy_line(line, dest):
+    """What to do with agy's status line: "keep" one that runs dest, "requote" the unquoted one setup wrote before
+    0.6.155 when its path is not one word; None for a person's own."""
+    command = str(line.get("command", "")) if isinstance(line, dict) else ""
+    if command == "python3 %s" % dest != "python3 %s" % _shell_word(dest):
+        return "requote"
+    try:
+        words = shlex.split(command)
+    except ValueError:                            # an open quote
+        words = []
+    return "keep" if str(dest) in words or str(dest) in command else None
 
 
 def _backup(path):
@@ -151,7 +175,10 @@ def plan():
             if not line:
                 agy_action = ("install", dest)
                 steps.append(("agy", "install", "status line -> python3 %s (agy has none)" % dest))
-            elif isinstance(line, dict) and str(dest) in str(line.get("command", "")):
+            elif _own_agy_line(line, dest) == "requote":
+                agy_action = ("requote", dest)
+                steps.append(("agy", "requote", "dev-lead's own status line is rewritten with its path quoted"))
+            elif _own_agy_line(line, dest):
                 agy_action = ("refresh-script", dest)
                 steps.append(("agy", "keep", "status line is already dev-lead's (the script copy is refreshed)"))
             else:
@@ -212,9 +239,14 @@ def apply(sources, extra):
                 done.append("copied agy-statusline.py to %s%s" % (dest, " (backup %s)" % bak if bak else ""))
             if what == "install":
                 bak = _backup(settings)
-                current["statusLine"] = {"type": "command", "command": "python3 %s" % dest, "enabled": True}
+                current["statusLine"] = {"type": "command", "command": "python3 %s" % _shell_word(dest), "enabled": True}
                 _write_json(settings, current)
                 done.append("agy status line set in %s%s" % (settings, " (backup %s)" % bak if bak else ""))
+            elif what == "requote" and _own_agy_line(current.get("statusLine"), dest) == "requote":
+                bak = _backup(settings)
+                current["statusLine"]["command"] = "python3 %s" % _shell_word(dest)
+                _write_json(settings, current)
+                done.append("agy status line quoted in %s (backup %s)" % (settings, bak))
     if extra["opencode"]:
         sys.stdout.flush()                        # the installer writes to the same terminal
         rc = subprocess.run(["bash", str(HERE / "install-opencode-go-usage.sh")], check=False).returncode

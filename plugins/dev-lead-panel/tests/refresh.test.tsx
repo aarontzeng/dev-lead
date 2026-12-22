@@ -243,6 +243,26 @@ test('a source with no cache says NO DATA and how to set it up; an old one says 
   await ui.unmount()
 })
 
+test('a reading that is still fresh says when the read after it failed', async ($, on) => {
+  const rec = (source: string, problems: string[], read_status = 'ok') =>
+    ({ source, family: 'X', freshness: 'fresh', read_status, problems, windows: [] })
+  const w = world(on, () => ok(JSON.stringify({
+    generated_at: '2030-01-01T00:01:00Z',
+    records: [rec('opencode-go', ['reset time missing', 'latest read attempt failed (HTTP 401)'], 'auth_error'),
+              rec('cursor', ['some other remark']),
+              { ...rec('agy', ['window unreadable', 'latest read attempt failed (HTTP 403)'], 'auth_error'), freshness: 'stale' }],
+  })))
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await w.clock.settle()
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /latest read attempt failed \(HTTP 401\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /some other remark/ })).toBeUndefined()
+  // an old reading names the failed read as well, not the first of its problems
+  expect(await ui.find({ type: 'Text', text: /latest read attempt failed \(HTTP 403\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /window unreadable/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('a missing codex binary shows its own problem, not the quota-setup hint', async ($, on) => {
   const w = world(on, () => ok(JSON.stringify({
     generated_at: '2030-01-01T00:01:00Z',

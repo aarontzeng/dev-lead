@@ -29,7 +29,8 @@
 # launch can write TWO objects -- cursor-runtime.md, 2026-09-04 -- so every
 # object is parsed); a known refusal shape (opencode's auto-reject, agy's
 # "permission check failed") names the cause when no verdict followed it, and
-# is only a WARNING when one did.
+# is only a WARNING when one did. A report whose last line is not the "Verdict:" line that review-prompt.py asks for gets a
+# WARNING too: one claim answered before a time cap passes this check.
 set -euo pipefail
 
 usage() { echo "usage: leg-log-check.sh <adapter> <log-file> [--expect <regex>]" >&2; exit 2; }
@@ -70,6 +71,7 @@ except re.error as e:
 
 raw = open(log, encoding="utf-8", errors="replace").read()
 text = re.sub(r"\x1b\[[0-9;]*m", "", raw)
+reports = [text]
 
 def fail(why):
     sys.stderr.write("leg-log-check: FAILED (%s): %s\n" % (adapter, why))
@@ -111,6 +113,7 @@ if adapter in ("cursor", "cursor-implement"):
                          "dispatch; reading all of them\n" % len(results))
     # all of them: the longest is not necessarily the one carrying the verdicts
     text = "\n".join(results)
+    reports = results
 
 # agy implement, `--output-format json`: a run whose tool call was denied still ends with status SUCCESS and exit 0,
 # with an empty answer or with whatever it said last ("Waiting for the subagent.", 2026-12-22: 50k tokens, no edit).
@@ -254,5 +257,16 @@ if refused:
     sys.stderr.write("leg-log-check: WARNING (%s): a tool call was refused (%r); the "
                      "review was written without it -- check what it could not read\n"
                      % (adapter, refused))
+# review-prompt.py asks for this line last, so without it the report may end in the middle (a time cap, a quota). Only
+# a warning: a brief written by hand may ask for another ending. Last means the last line with a word in it that is not
+# the wrapper's exit status or opencode's own log (2>&1 puts both after the report); Markdown around it is allowed.
+AFTER = re.compile(r"(?:exit|rc)\s*[=:]\s*\d+\s*$|timestamp=\S+ ", re.I)
+CLOSING = re.compile(r"[\W_]*(?:\d{1,3}[.)][\W_]*)?Verdict[*_`]*:[\W_]*(approve|needs-attention)\b", re.I)
+def closed(report):
+    said = [l for l in report.splitlines() if re.search(r"[^\W_]", l) and not AFTER.match(l)]
+    return bool(said) and bool(CLOSING.match(said[-1]))
+if not os.environ.get("EXPECT") and not all(closed(t) for t in reports):
+    sys.stderr.write("leg-log-check: WARNING (%s): no closing 'Verdict: approve / needs-attention' line: the report may "
+                     "be cut -- check the leg's exit code and count the claims it answers\n" % adapter)
 print("leg-log-check: OK (%s): %d verdict mark(s)" % (adapter, hits))
 PY

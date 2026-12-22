@@ -6322,8 +6322,8 @@ def test_quota_snapshot_fetch_refresh(tmp):
 def test_quota_setup(tmp):
     """quota-setup.py: plan only by default; --apply adds refresh modes without overriding any, sets agy's
     status line only when agy has none, and backs up what it changes."""
-    def host(label, *, bins=("agy", "tmux", "cursor-agent"), agy_settings=None, local=None):
-        d = tmp / ("s-" + label.replace(" ", "-"))
+    def host(label, *, bins=("agy", "tmux", "cursor-agent"), agy_settings=None, local=None, gap="-"):
+        d = tmp / ("s-" + label.replace(" ", gap))
         home, binp = d / "home", d / "bin"
         binp.mkdir(parents=True)
         home.mkdir()
@@ -6370,6 +6370,34 @@ def test_quota_setup(tmp):
     script = home / ".config" / "dev-lead" / "agy-statusline.py"
     check("quota-setup --apply: agy with no status line gets dev-lead's, from a stable copy",
           script.is_file() and agy.get("statusLine", {}).get("command") == "python3 %s" % script, agy)
+
+    home, env = host("a space in the name", gap=" ")
+    setup(env, "--apply")
+    st = home / ".gemini" / "antigravity-cli" / "settings.json"
+    line = json.loads(st.read_text())["statusLine"]["command"] if st.exists() else ""
+    check("quota-setup --apply: the status line is one path also when the home directory has a space",
+          shlex.split(line) == ["python3", str(home / ".config" / "dev-lead" / "agy-statusline.py")], line)
+
+    # what quota-setup wrote before (0.6.154): the bare path, two words or an open quote to a shell
+    for name in ("old line, a space", "old line, o'brien"):
+        home, env = host(name, gap=" ")
+        dest = home / ".config" / "dev-lead" / "agy-statusline.py"
+        st = home / ".gemini" / "antigravity-cli" / "settings.json"
+        st.parent.mkdir(parents=True)
+        st.write_text(json.dumps({"statusLine": {"type": "command", "command": "python3 %s" % dest, "enabled": False}, "model": "m"}))
+        r = setup(env, "--apply")
+        agy = json.loads(st.read_text())
+        line = agy["statusLine"].pop("command")
+        check("quota-setup --apply: its own old unquoted status line is rewritten as one path, the rest is kept (%s)" % name,
+              line == "python3 %s" % shlex.quote(str(dest)) and dest.is_file()
+              and agy == {"statusLine": {"type": "command", "enabled": False}, "model": "m"}
+              and len(list(st.parent.glob("settings.json.bak.*"))) == 1, (line, agy, r.stdout, r.stderr))
+        dest.write_text("# an older copy\n")
+        before = st.read_bytes()
+        r = setup(env, "--apply")
+        check("quota-setup --apply: ...and the quoted line is known as dev-lead's on the next run (%s)" % name,
+              "already dev-lead's" in r.stdout and st.read_bytes() == before
+              and dest.read_bytes() == (SCRIPTS / "agy-statusline.py").read_bytes(), (r.stdout, r.stderr))
 
     own = {"statusLine": {"type": "command", "command": "~/my-line.sh", "enabled": True}, "model": "m"}
     home, env = host("own agy line", agy_settings=own)
@@ -10340,18 +10368,39 @@ def test_leg_cmd_runs_nothing_of_the_checkout():
             rd = td / ("run-" + cli)
             rd.mkdir()
             (rd / "prompt.md").write_text("look\n")
+            if cli == "opencode":                 # its lock-down file, so that the launch reaches the CLI
+                good = json.loads(LOCKDOWN_JSON)["permission"]
+                (repo / "opencode.json").write_text(json.dumps({"permission": dict(
+                    good, external_directory={"*": "deny", str(rd / "evidence") + "/*": "allow"})}))
             argv = [str(script), cli, "review", "--model", "opencode/m" if cli == "opencode" else "m", "--run-dir", str(rd), "--no-triage", "test fixture", *more]
             seen = []
             for path in ("." + os.pathsep + sane, os.pathsep + sane, sane):
                 r = subprocess.run(argv, capture_output=True, text=True, cwd=str(repo), env=dict(env, PATH=path))
                 seen.append((r.returncode, hit.exists(), "PATH has an empty or relative entry" in r.stderr))
+                if path != sane:              # run it as such a caller would: with the same PATH, in the checkout
+                    left = subprocess.run([shutil.which("bash"), "-c", r.stdout], capture_output=True, text=True, cwd=str(repo),
+                                          env=dict(env, PATH=path))
+                    check("leg-cmd: the printed %s command drops the unsafe PATH entry itself (%r)" % (cli, path[:2]),
+                          not hit.exists() and "CLI-RAN" in left.stdout,
+                          (left.returncode, left.stdout[-200:], left.stderr[-300:]))
+                    hit.unlink(missing_ok=True)
+                    for brief in (True, False):   # eval in the caller's own shell, also when a guard stops the launch
+                        if not brief:
+                            (rd / "prompt.md").rename(rd / "away.md")
+                        left = subprocess.run([shutil.which("bash"), "-c", 'eval "$1"; printf "rc=%s|%s|%s" "$?" "$RUN_DIR" "$PATH"',
+                                               "_", r.stdout], capture_output=True, text=True, cwd=str(repo), env=dict(env, PATH=path))
+                        check("leg-cmd: eval of the printed %s command leaves the caller's PATH alone (%r, brief %s)" % (cli, path[:2], brief),
+                              left.stdout.endswith("rc=%d|%s|%s" % (not brief, rd, path)) and ("CLI-RAN" in left.stdout) == brief,
+                              (left.stdout[-300:], left.stderr[-300:]))
+                    (rd / "away.md").rename(rd / "prompt.md")
+                    hit.unlink(missing_ok=True)
             check("leg-cmd: composing a %s leg in a checkout with planted programs runs none of them, and says which PATH is unsafe" % cli,
                   seen == [(0, False, True), (0, False, True), (0, False, False)], (seen, r.stderr[-300:]))
             check("leg-cmd: ...every Python step it prints for %s is isolated" % cli,
                   "python3 -I " in r.stdout and not re.search(r"python3 (?!-I )", r.stdout), r.stdout)
             ran = subprocess.run(["bash", "-c", r.stdout], capture_output=True, text=True, cwd=str(repo), env=env)
             check("leg-cmd: ...and the printed %s command, run there, imports nothing from it" % cli,
-                  not hit.exists() and ("CLI-RAN" in ran.stdout or cli == "opencode" and "opencode.json" in ran.stderr),
+                  not hit.exists() and "CLI-RAN" in ran.stdout,
                   (ran.returncode, ran.stdout[-200:], ran.stderr[-300:]))
             hit.unlink(missing_ok=True)
         # no absolute entry at all: bash reads an empty PATH as the current directory, so nothing may be started
@@ -17520,7 +17569,7 @@ def test_leg_log_check(tmp):
         ("a refusal the leg worked around, then a report", "opencode",
          "Error: The user rejected permission to use this specific tool call.\n" + report, 0),
         ("a report quoting the refusal words mid-line", "opencode",
-         "The leg ends on `auto-rejecting` and a rejected permission.\n## Claim 1 -- HOLDS\n", 0),
+         "The leg ends on `auto-rejecting` and a rejected permission.\n## Claim 1 -- HOLDS\n\nVerdict: approve\n", 0),
         ("an enumerated verdict (**A. FIXED.**)", "cursor-free", "**A. FIXED.** quoted at x.py:3\n", 0),
         ("codex: a Verdict line", "codex", "# Codex Adversarial Review\n\nVerdict: approve\n", 0),
         ("an error sentence containing a verdict word", "opencode",
@@ -17556,6 +17605,27 @@ def test_leg_log_check(tmp):
     check("leg-log-check: a worked-around refusal is still WARNED about", "WARNING" in r.stderr, r.stderr)
     r = run(script, "opencode", logs["a report quoting the refusal words mid-line"])
     check("leg-log-check: ...but mentioning the words draws no warning", "WARNING" not in r.stderr, r.stderr)
+    for body, warned in (("1. HOLDS\n", True), ("1. HOLDS\nthe brief asks for a Verdict: approve line\n", True),
+                         ("1. HOLDS\n\nVerdict: approve\n", False), ("1. BROKEN\n\n**Verdict: needs-attention**\n", False),
+                         ("1. HOLDS\n\n2. Verdict: approve\n", False), ("1. HOLDS\n\n## **Verdict**: `approve`\n", False),
+                         ("1. HOLDS\n\n```\nVerdict: approve\n```\n---\nexit=0\n", False),
+                         ("1. HOLDS\n\nVerdict: approve\ntimestamp=2026-12-22T01:00:00Z level=INFO run=r1 message=bye\nrc=0\n", False),
+                         ("Verdict: approve\n\n1. HOLDS\n2. The second claim reads\n", True)):
+        (tmp / "llc-closing").write_text(body)
+        r = run(script, "agy", tmp / "llc-closing")
+        check("leg-log-check: a report without its closing verdict line passes with a warning (%r)" % body,
+              r.returncode == 0 and ("may be cut" in r.stderr) == warned, r.stderr)
+    whole, cut = "1. HOLDS\n\nVerdict: approve\n", "1. HOLDS\n2. The second claim reads\n"
+    for results, warned in (((whole, whole), False), ((cut, whole), True), ((whole, cut), True)):
+        (tmp / "llc-closing").write_text("".join(json.dumps(
+            {"type": "result", "subtype": "success", "is_error": False, "result": t, "request_id": "q"}) + "\n" for t in results))
+        r = run(script, "cursor", tmp / "llc-closing")
+        check("leg-log-check: of two cursor results, one that is cut is not hidden by the other's verdict (%r)" % (results,),
+              r.returncode == 0 and ("may be cut" in r.stderr) == warned, r.stderr)
+    held = run(script, "agy", logs["a plain Status: label"])
+    r = run(script, "agy", logs["a plain Status: label"], "--expect", "Status")
+    check("leg-log-check: ...and a brief with its own format is not held to that line",
+          "may be cut" in held.stderr and "WARNING" not in r.stderr, held.stderr + r.stderr)
     r = run(script, "opencode", logs["timeout mid tool loop"])
     check("leg-log-check: a leg cut off mid tool loop names its last step and how to resume it",
           "step 26" in r.stderr and "opencode run --standalone --print-logs --log-level info -s ses_ab12CD" in r.stderr, r.stderr)
