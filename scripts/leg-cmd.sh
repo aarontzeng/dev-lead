@@ -434,6 +434,15 @@ if windows and r["prompt_delivery"] == "argv" and re.fullmatch(r"[A-Za-z0-9._-]+
                      % (cli, found, os.path.basename(ps1)))
         cmd = "pwsh -NoProfile -NonInteractive -File %s %s" % (
             shlex.quote(ps1), " ".join(_emit(t) for t in argv))
+    if a == "cursor":
+        if shim:
+            # a .cmd/.ps1 shim already goes through pwsh: the wrapper clears SHELL and MSYSTEM first
+            cmd = "pwsh -NoProfile -NonInteractive -File %s %s %s" % (
+                shlex.quote(os.path.join(os.environ["HERE"], "cursor-windows.ps1")),
+                shlex.quote(ps1), " ".join(_emit(t) for t in argv))
+        else:
+            # an extensionless sh file or an .exe is run by Git Bash itself; pwsh cannot run a sh script
+            cmd = "env -u SHELL -u MSYSTEM " + cmd
 # A wall-clock cap on the PAID command (not on the framing builder or the lockdown check before it): the number
 # comes from data/launch.json (adapter default per role, then the first matching override), --timeout beats it for
 # one launch and --timeout 0 emits no cap. with-timeout.py rather than coreutils `timeout`: macOS has none, the

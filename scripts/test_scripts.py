@@ -10145,11 +10145,16 @@ def test_leg_cmd_windows_cmd_shim():
         (td / "run" / "prompt.md").write_text(brief)
         rec = td / "pwsh-args"
         ran = subprocess.run(["bash", "-c", r.stdout], capture_output=True, text=True,
-                             env=dict(env, PWSH_ARGS=str(rec)), cwd=str(td / "repo"))
+                             env=dict(env, PWSH_ARGS=str(rec), SHELL="wrong-shell", MSYSTEM="MINGW64"), cwd=str(td / "repo"))
         got = rec.read_bytes().split(b"\0")[:-1] if rec.exists() else []
         check("leg-cmd windows: ...and run, the multi-line brief reaches pwsh as one argument, every line intact",
               ran.returncode == 0 and got and got[-1].decode() == brief.rstrip("\n")
               and got[:3] == [b"-NoProfile", b"-NonInteractive", b"-File"], (ran.stderr, got))
+        wrapper = SCRIPTS / "cursor-windows.ps1"
+        check("leg-cmd windows: cursor uses a PowerShell wrapper that removes inherited shell markers",
+              str(wrapper) in r.stdout and wrapper.is_file()
+              and all(('Remove-Item Env:' + name) in wrapper.read_text() for name in ("SHELL", "MSYSTEM")),
+              r.stdout)
         for name in ("codex.cmd", "codex.ps1"):
             (fake / name).write_text("x\n")
             (fake / name).chmod(0o755)
@@ -10166,6 +10171,13 @@ def test_leg_cmd_windows_cmd_shim():
         r = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=str(td / "repo"))
         check("leg-cmd windows: ...an extensionless wrapper beside the .cmd still routes through the .ps1",
               r.returncode == 0 and "cursor-agent.ps1" in r.stdout, r.stdout + r.stderr)
+        shim.unlink()
+        r = subprocess.run(argv, capture_output=True, text=True, env=env, cwd=str(td / "repo"))
+        check("leg-cmd windows: an extensionless cursor with no .cmd runs in Git Bash with SHELL and MSYSTEM unset, not through pwsh",
+              r.returncode == 0 and "env -u SHELL -u MSYSTEM" in r.stdout and "pwsh -NoProfile" not in r.stdout,
+              r.stdout + r.stderr)
+        shim.write_text("@echo off\r\n")
+        shim.chmod(0o755)
         off = dict(env, DEV_LEAD_LEG_WINDOWS="0", MSYSTEM="MINGW64")   # the seam wins over a Git-Bash marker
         r = subprocess.run(argv + ["--timeout", "0"], capture_output=True, text=True, env=off, cwd=str(td / "repo"))
         check("leg-cmd windows: ...and off Windows a .cmd on PATH is ignored (the plain CLI is emitted)",
@@ -10217,6 +10229,9 @@ def test_leg_cmd_windows_argv_limit():
             p = fake / name
             p.write_text(cli)
             p.chmod(0o755)
+        pwsh = fake / "pwsh"
+        pwsh.write_text('#!/bin/sh\nshift 4\nexec "$@"\n')
+        pwsh.chmod(0o755)
         env = _roster_env(td / "home", PATH="%s:/usr/bin:/bin" % fake, DEV_LEAD_LEG_WINDOWS="1")
         rd = td / "run"
         rd.mkdir()
@@ -17923,7 +17938,7 @@ def test_native(tmp):
         # a recorder in place of the real .ps1: it writes each argument it receives, joined by a marker
         rec = tmp / "ps1-args.txt"
         (fake / "cursor-agent.ps1").write_text(
-            "[IO.File]::WriteAllText($env:PS1_REC, ($args -join '<ARG>'), [Text.UTF8Encoding]::new($false))\n")
+            "[IO.File]::WriteAllText($env:PS1_REC, (($args -join '<ARG>') + '<ENV>' + $env:SHELL + '<ENV>' + $env:MSYSTEM), [Text.UTF8Encoding]::new($false))\n")
         r = run(*argv, env=wenv, cwd=str(repo))
         check("native: on Windows the .ps1 beside it is run by pwsh instead",
               r.returncode == 0 and "pwsh -NoProfile -NonInteractive -File" in r.stdout and "cursor-agent.ps1" in r.stdout
@@ -17931,10 +17946,13 @@ def test_native(tmp):
         # ...and run as emitted, the multi-line brief reaches the .ps1 whole, as one argument
         brief = "first line of the brief\nsecond line, after the newline cmd.exe would cut at"
         (tmp / "run" / "prompt.md").write_text(brief + "\n")
-        ran = run(bash, "-c", r.stdout, env=dict(wenv, PS1_REC=str(rec)), cwd=str(repo))
-        got = rec.read_text(encoding="utf-8").split("<ARG>") if rec.is_file() else []
+        ran = run(bash, "-c", r.stdout, env=dict(wenv, PS1_REC=str(rec), SHELL="wrong-shell", MSYSTEM="MINGW64"), cwd=str(repo))
+        recorded = rec.read_text(encoding="utf-8") if rec.is_file() else ""
+        got = recorded.split("<ENV>")[0].split("<ARG>")
         check("native: on Windows the emitted pwsh command hands the .ps1 the whole multi-line brief as one argument",
               ran.returncode == 0 and got[-1:] == [brief], (ran.returncode, got[-2:], ran.stderr[-400:]))
+        check("native: Windows cursor receives neither inherited SHELL nor MSYSTEM",
+              recorded.endswith("<ENV><ENV>"), recorded[-300:])
 
     # an opencode review leg's files as this platform spells their paths: the evidence directory the lock-down allows,
     # and the config directory opencode logs that it watches
