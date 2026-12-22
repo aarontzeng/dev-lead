@@ -2169,7 +2169,8 @@ def test_lint_delegate_guardrails():
         "skills/grok-implement/SKILL.md":
             '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" "$RUN_DIR/remote-refs.before" || exit 1\n',
         "skills/cursor-implement/SKILL.md":
-            '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" "$RUN_DIR/remote-refs.before" || exit 1\n',
+            '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" "$RUN_DIR/remote-refs.before" || exit 1\n'
+            '"$DEV_LEAD/scripts/leg-log-check.sh" cursor-implement "$RUN_DIR/impl.json" || exit 1\n',
         "skills/agy-implement/SKILL.md":
             '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" "$RUN_DIR/remote-refs.before" || exit 1\n',
         "skills/opencode-implement/SKILL.md":
@@ -2221,6 +2222,13 @@ def test_lint_delegate_guardrails():
     check("delegate: flags a Cursor handoff without fail-closed ref check",
           any("cursor-implement" in e and "snapshot-refs.sh" in e for e in got),
           f"got {got}")
+
+    no_log_check = dict(good)
+    no_log_check["skills/cursor-implement/SKILL.md"] = (
+        '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" "$RUN_DIR/remote-refs.before" || exit 1\n')
+    got = run_against(no_log_check)
+    check("delegate: flags a Cursor handoff without the all-blocked log check",
+          any("cursor-implement" in e and "leg-log-check.sh" in e for e in got), f"got {got}")
 
     # agy and opencode shipped the check WITHOUT `|| exit 1` until 2026-09-25:
     # a detected push printed its delta and the handoff carried on. Both are
@@ -17116,6 +17124,26 @@ def test_leg_log_check(tmp):
     The check is POSITIVE evidence -- a verdict word the brief demanded -- because
     subtracting known noise lost to every error shape three review legs built."""
     script = SCRIPTS / "leg-log-check.sh"
+    blocked = tmp / "cursor-impl-blocked.json"
+    blocked.write_text(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                                   "request_id": "r1", "result": "No changes made.",
+                                   "errorMessage": "Hook blocked with message: tool denied"}))
+    r = run(script, "cursor-implement", blocked)
+    check("leg-log-check: cursor implement fails when its tools were blocked",
+          r.returncode == 1 and "FAILED" in r.stderr and "Hook blocked" in r.stderr,
+          f"rc={r.returncode} out={r.stdout!r} err={r.stderr!r}")
+    blocked2 = tmp / "cursor-impl-blocked-result.json"
+    blocked2.write_text(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                                    "request_id": "r1", "result": "Hook blocked with message: no shell"}))
+    r = run(script, "cursor-implement", blocked2)
+    check("leg-log-check: cursor implement fails when the hook text is only in result",
+          r.returncode == 1 and "Hook blocked" in r.stderr, f"rc={r.returncode} err={r.stderr!r}")
+    successful = tmp / "cursor-impl-success.json"
+    successful.write_text(json.dumps({"type": "result", "subtype": "success", "is_error": False,
+                                      "request_id": "r1", "result": "Implemented the change."}))
+    r = run(script, "cursor-implement", successful)
+    check("leg-log-check: cursor implement accepts a successful result without review verdicts",
+          r.returncode == 0, f"rc={r.returncode} err={r.stderr!r}")
     report = "## Claim 1 -- HOLDS\nsrc/x.py:12 quoted code.\n## Claim 2 -- BROKEN\ntrigger -> consequence\n"
     long_err = ("ResourceExhausted: 429 Resource has been exhausted (e.g. check quota). "
                 "Quota exceeded for quota metric 'GenerateContent requests'.\n") * 8

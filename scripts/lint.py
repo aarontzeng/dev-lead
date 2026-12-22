@@ -926,6 +926,7 @@ DELEGATE_GUARDRAILS = {
         "required": (
             '"$DEV_LEAD/scripts/snapshot-refs.sh" check "$WORKTREE" '
             '"$RUN_DIR/remote-refs.before" || exit 1',
+            '"$DEV_LEAD/scripts/leg-log-check.sh" cursor-implement "$RUN_DIR/impl.json" || exit 1',
         ),
         "forbidden": ("remote-refs.after",),
     },

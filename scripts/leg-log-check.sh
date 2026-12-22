@@ -19,6 +19,7 @@
 # still does.
 #
 # Usage: leg-log-check.sh <adapter> <log-file> [--expect <regex>]
+#   cursor-implement checks the JSON handoff, not review verdict vocabulary.
 #   --expect  what a delivered report must contain (Python regex, multiline).
 #             Default: the verdict vocabulary dev-lead briefs demand, plus
 #             codex adversarial-review's "Verdict:" line. Pass your own when a
@@ -77,7 +78,11 @@ def fail(why):
 # cursor: the report is the `result` of a JSON object. Decode every object in
 # the stream (there may be two, possibly after a banner line); no object with
 # a result means no review, whatever else the stream says.
-if adapter == "cursor":
+if adapter in ("cursor", "cursor-implement"):
+    if adapter == "cursor-implement" and "Hook blocked with message" in text:
+        # the hook text can sit in errorMessage, in `result`, or beside the JSON: any of them means the
+        # run's tool calls were blocked, and an empty diff after it is not a finished no-op
+        fail("Cursor reported blocked tool calls (Hook blocked with message)")
     dec, i, results = json.JSONDecoder(), 0, []
     while True:
         j = text.find("{", i)
@@ -97,7 +102,10 @@ if adapter == "cursor":
             results.append(obj["result"])
         i = end
     if not results:
-        fail("no successful JSON result object (result + request_id, not is_error) -- the leg did not deliver a review")
+        fail("no successful JSON result object (result + request_id, not is_error) -- the leg did not deliver a report")
+    if adapter == "cursor-implement":
+        print("leg-log-check: OK (cursor-implement): successful JSON result")
+        sys.exit(0)
     if len(results) > 1:
         sys.stderr.write("leg-log-check: WARNING (cursor): %d result objects -- a duplicate "
                          "dispatch; reading all of them\n" % len(results))
